@@ -1,3 +1,13 @@
+/* cfx_bank.c -- XDJ-AZ Color FX bank: one live RRMODS effect core per channel.
+ *
+ * Wraps the portable cfx_dsp.h cores behind the CfxBank control/audio API the
+ * DSP graph and audio shim use. Each bank holds every core type in a union but
+ * only the selected kind is live; install() re-initializes a core only when the
+ * kind changes so the running effect keeps its state. The 13-effect bank
+ * layout and type encoding are documented in cfx_bank.h. Delay-line memory is
+ * one caller-supplied pool shared by all cores (a too-small pool leaves that
+ * core exact-bypass). Audio thread: no locks, no allocation, no logging.
+ */
 #include "cfx_bank.h"
 #include "cfx_dsp.h"
 #include <string.h>

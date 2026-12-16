@@ -35,8 +35,8 @@
 
 uint32_t g_dummy_mixer_route[4] = {0, 1, 2, 3};
 
-/* DJM A9 Beat-FX registry types (mirror src/dsp/bfx_fx.h BFX_* values; kept
- * local so the controller layer does not link against the DSP). */
+/* DJM A9 Beat-FX registry types (mirror src/dsp/bfx/bfx_fx.h BFX_* values;
+ * kept local so the controller layer does not link against the DSP). */
 enum { BFX_OFF = 0, BFX_ECHO = 1, BFX_DELAY = 2, BFX_REVERB = 3, BFX_FLANGER = 4,
        BFX_TRANSIENT = 5, BFX_PITCH = 6, BFX_SPIRAL = 7, BFX_ROLL = 8, BFX_BACKSPIN = 9,
        BFX_REVROLL = 10 };

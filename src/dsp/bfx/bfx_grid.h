@@ -1,3 +1,12 @@
+/* bfx_grid.h -- Immutable beat-grid snapshots for Beat FX quantize.
+ *
+ * A BeatGridSnapshot is an immutable, validated copy of a source deck's beat
+ * list (ascending times; the last entry is a safe native end sentinel) plus
+ * the source id it came from. prepare()/destroy() run on a control/worker
+ * thread (allocation + validation + copy; an empty grid is valid). bind() is
+ * called by the audio owner only, between blocks, and swaps the active grid
+ * without allocating/freeing/locking. See bfx_grid.c.
+ */
 #ifndef LAB_BEAT_GRID_H
 #define LAB_BEAT_GRID_H
 #include "bfx_manager.h"

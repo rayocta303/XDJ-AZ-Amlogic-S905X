@@ -1,3 +1,11 @@
+/* bfx_manager.h -- BeatManagerEcho: controller for the stock Beat FX echo.
+ *
+ * Tracks the selected effect (Off/Echo), target channel, beat division, and
+ * wet/dry depth, and runs the effect-switch fade + beat-division mapping.
+ * The Off state is kept alongside Echo so the echo tail can be deferred when
+ * the effect is switched off. _process() is the audio-thread entry point;
+ * _begin_round() arms it once per DSP-graph round. See bfx_manager.c.
+ */
 #ifndef LAB_BEAT_MANAGER_ECHO_H
 #define LAB_BEAT_MANAGER_ECHO_H
 #include "bfx_echo.h"

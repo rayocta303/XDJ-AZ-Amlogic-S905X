@@ -1,3 +1,14 @@
+/* bfx_manager.c -- BeatManagerEcho: the state machine that drives the stock
+ * Beat FX selection (Off <-> Echo), beat division, and quantize re-locking.
+ *
+ * beat_manager_echo_process() runs the effect-switch fade (crossfading the echo
+ * tail into/out of dry over the native 191-frame ramp), maps the 12 native beat
+ * divisions to echo times from the source BPM (setbeat), and re-locks the delay
+ * to the beat grid when the player advances a beat (echo_quantize_time). It
+ * writes into the in/out block in place and defers the echo tail when the
+ * effect is switched to Off. beat_manager_begin_round() is called once per
+ * DSP-graph round to arm the consumed flag.
+ */
 #include "bfx_manager.h"
 #include <math.h>
 #include <string.h>

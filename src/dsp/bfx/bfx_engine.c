@@ -1,3 +1,16 @@
+/* bfx_engine.c -- Stock XDJ-AZ Beat FX engine (LabBeatFx), reconstructed.
+ *
+ * Owns the full state for the *native* firmware Beat FX: the echo processor
+ * (EchoAudio + its 352800-frame history ring), the BeatManagerEcho controller,
+ * the quantizer, the player fixture, and the beat-grid binding. This is the
+ * stock 1.08 effect (only Off and Echo are live selections); the DJM A9
+ * software Beat FX list is the separate pluggable registry in bfx_fx.c.
+ *
+ * Feed: lab_beat_fx_source() pushes source id / BPM / playing time / tempo /
+ * quantize each round (driven off SHM). lab_beat_fx_offer() runs one 64-frame
+ * block on the selected target channel. All public state is caller-owned and
+ * allocated once outside the audio thread; the audio thread never allocates.
+ */
 #include "bfx_engine.h"
 #include <string.h>
 #include <math.h>

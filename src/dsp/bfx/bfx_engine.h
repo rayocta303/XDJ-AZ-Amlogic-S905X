@@ -1,3 +1,14 @@
+/* bfx_engine.h -- Stock XDJ-AZ Beat FX engine (LabBeatFx).
+ *
+ * One shared Beat FX unit for a channel that owns eight seconds of history.
+ * It bundles the echo processor (EchoAudio + history ring), the effect
+ * controller (BeatManagerEcho), the quantizer, the source player fixture, and
+ * a beat-grid binding. Allocate outside the audio callback; only Off (type 0)
+ * and Echo (type 5) are live stock selections, targets 0..3 = decks, 4 =
+ * master. This is the native 1.08 effect; the DJM A9 software list is the
+ * separate registry in bfx_fx.h. lab_beat_fx_snapshot() reads host telemetry
+ * only (see its contract below) and does not synchronize threads.
+ */
 #ifndef LAB_BEAT_FX_H
 #define LAB_BEAT_FX_H
 #include "bfx_manager.h"

@@ -1,3 +1,13 @@
+/* bfx_control.c -- echo_control(): the EchoControl action handler.
+ *
+ * Interprets the ECHO_* actions (INIT / KEEP / TIME / ON / OFF / DEPTH) and
+ * retargets the gate/dry/wet EchoRamps. The DEPTH action converts the 0..1
+ * wet/dry depth into dry/wet gain targets with the native piecewise curve
+ * (a hard cutoff just below 0.01 and just above 0.99, linear ramps between),
+ * so the echo is exact-bypass at depth 0 and exact-wet at depth 1. Called from
+ * the Beat FX manager and the echo processor when the effect on/off/depth
+ * changes. Uses the ARM flush-to-zero fast FPU paths for the ramp math.
+ */
 #include "bfx_echo.h"
 #include <string.h>
 #include "fast_fz.h"

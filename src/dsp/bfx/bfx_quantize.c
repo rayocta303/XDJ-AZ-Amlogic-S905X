@@ -1,3 +1,14 @@
+/* bfx_quantize.c -- Beat-quantized echo time for the native Beat FX.
+ *
+ * Turns the source deck's current playhead position and tempo into a
+ * grid-locked echo time. echo_player_beat_index() binary-searches the
+ * active beat grid (bfx_grid.c) for the last beat at or before the playhead;
+ * echo_quantize_set() converts that beat's BPM100 x tempo into an echo time
+ * for the selected beat-division (num/den table), clamped to 1..4000 ms.
+ * echo_quantize_time() fires only when the player advances to a new beat and
+ * no reverse/scratch/spin/scan is active. echo_effect_set_on() is the actual
+ * on/off status path (does not defer the switch).
+ */
 #include "bfx_echo.h"
 int echo_quantize_check(EchoQuantize *q,const EchoPlayerFixture *p){
  q->flag97=p->mixer_quantize;

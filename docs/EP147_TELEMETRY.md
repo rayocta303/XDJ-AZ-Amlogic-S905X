@@ -495,8 +495,8 @@ typedef struct {
     uint8_t  cfx_type[4];
     float    cfx_color[4], cfx_param[4];
 
-    /* DJM A9 Beat FX (software engine, see src/dsp/bfx_fx.h) selected on the
-     * master bus: 0 Off, 1 Echo, 2 Delay, 3 Reverb, 4 Flanger, 5 Transient,
+    /* DJM A9 Beat FX (software engine, see src/dsp/bfx/bfx_fx.h) selected on
+     * the master bus: 0 Off, 1 Echo, 2 Delay, 3 Reverb, 4 Flanger, 5 Transient,
      * 6 Pitch, 7 Spiral, 8 Roll, 9 Backspin, 10 Rev Roll. */
     uint8_t  bfx_type;
     /* Legacy extra Beat FX ring (0 off, 1 Backspin, 2 Rev Roll) -- superseded

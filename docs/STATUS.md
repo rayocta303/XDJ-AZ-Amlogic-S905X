@@ -184,14 +184,13 @@ Skrip CLI master lengkap untuk mengontrol seluruh fungsionalitas hardware dan UI
 - **Latar Belakang**:
   Sebelumnya sinyal audio keluar dari EP147 berupa 10-channel interleaved float tanpa DSP internal, dan suara tidak keluar dari DDJ-FLX6 karena mismatch format integer S24 dan initial gain `0.0`.
 - **Implementasi**:
-  1. **Porting C Modules dari `p:\az-runtime-lab`** (Color FX lama RX3 diganti RRMODS 2026-12; grup `bfx_*`/`eq_*`/`mix_*` di-rapihkan 2026-12):
-     - Sound Color FX: `cfx_dsp.h` (inti 13 efek RRMODS, header-only, GPL-3.0 — lihat `THIRD_PARTY_NOTICES.md`), `cfx_bank.c` (layer 4-bank menggantikan `cfx_manager` RX3).
-     - Beat FX engine (Dormant stock, kini `bfx_*`): `bfx_engine.c`, `bfx_echo.c`, `bfx_manager.c`, `bfx_grid.c`, `bfx_quantize.c`, `bfx_control.c`, + `bfx_extra.c` (Backspin/Rev Roll, port algoritma RRMODS beatx).
-     - Beat FX DJM A9 (software): `bfx_fx.c` — registry 11 tipe efek pada master bus (lihat §9b), memakai inti `cfx_dsp.h` + ring `bfx_extra.c`.
-     - 4-Deck Mixing & Routing: `mix_deck.c`, `dsp_graph.c`, `dsp_control.c`, `headphone_dsp.c`.
+  1. **Porting C Modules dari `p:\az-runtime-lab`** (Color FX lama RX3 diganti RRMODS 2026-12; DSP di-organisir ke folder `bfx/` & `cfx/`, 2026-12). Layout `src/dsp/`:
+     - `cfx/` (Color FX): `cfx_dsp.h` (inti 13 efek RRMODS, header-only, GPL-3.0 — lihat `THIRD_PARTY_NOTICES.md`), `cfx_bank.c` (layer 4-bank menggantikan `cfx_manager` RX3).
+     - `bfx/` (Beat FX): engine stock (dormant) `bfx_engine.c`, `bfx_echo.c`, `bfx_manager.c`, `bfx_grid.c`, `bfx_quantize.c`, `bfx_control.c`, + `bfx_extra.c` (Backspin/Rev Roll, port algoritma RRMODS beatx); registry DJM A9 (software) `bfx_fx.c` — 11 tipe efek pada master bus (lihat §9b), memakai inti `cfx/cfx_dsp.h` + ring `bfx/bfx_extra.c`.
+     - inti pipeline bersama di root `src/dsp/`: `eq_channel.c`/`eq_channel_tables.c`, `mix_deck.c`, `dsp_graph.c`, `dsp_control.c`, `headphone_dsp.c`, `lab_common.c`, `fast_fz.h`.
   2. **Authentic Pioneer EQ/Isolator Curve Tables**:
      - Diekstrak 16.464 byte kurva filter otentik Pioneer dari firmware binary `p:\rbp\extracted\rbp` (`channel-eq-tables.bin`).
-     - Disematkan ke `src/dsp/channel_eq_tables.c` dan dilampirkan langsung ke DSP Graph saat startup.
+     - Disematkan ke `src/dsp/eq_channel_tables.c` dan dilampirkan langsung ke DSP Graph saat startup.
   3. **Native 10-Channel Float Audio Pipeline (`src/shims/audio_shim.c`)**:
      - Menerima 10-channel float interleaved (`FLOAT_LE`) dari EP147 dalam blok 64-frame (latency 1.45ms).
      - Memproses audio melalui CFX -> EQ/Isolator -> Faders -> Crossfader -> Master & Headphone Routing.
@@ -211,7 +210,7 @@ audio 10-channel dry EP147 → 4-channel DDJ-FLX6) di-emulasikan **software-base
 di CPU. Modul `src/mods` (UI-mods `azmod.so`) dihapus total 2026-12 karena
 tidak termasuk build utama / preload chain.
 
-### Beat FX DJM A9 — `src/dsp/bfx_fx.{c,h}` (registry)
+### Beat FX DJM A9 — `src/dsp/bfx/bfx_fx.{c,h}` (registry)
 Satu unit Beat FX pada master bus, di-drive dari SHM field `bfx_type`
 (ditulis `flx6_bridge` via `ctrl_router`). Daftar efek setara DJM A9 + extra:
 

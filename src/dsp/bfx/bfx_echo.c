@@ -1,3 +1,13 @@
+/* bfx_echo.c -- Native XDJ-AZ echo effect (delay line + feedback + crossfade).
+ *
+ * beat_echo_process() advances EchoAudio across a 64-frame block: it steps the
+ * dry/wet/gate EchoRamps, writes the gated+feedback signal into the caller's
+ * Stereo history ring, and crossfades between the old and new delay taps when
+ * the echo time changes (ECHO_DEPTH retarget). When the player fixture reports
+ * a new beat position and quantize is enabled, echo_quantize_time() re-locks
+ * the delay to the grid (see bfx_quantize.c). Uses the ARM flush-to-zero FPU
+ * fast paths (fast_fz.h) for the per-sample IIR/delay math.
+ */
 #include "bfx_echo.h"
 #include <string.h>
 #include <math.h>

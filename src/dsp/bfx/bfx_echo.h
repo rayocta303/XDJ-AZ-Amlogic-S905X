@@ -1,3 +1,19 @@
+/* bfx_echo.h -- Native XDJ-AZ echo / Beat FX data types.
+ *
+ * The plain-C state and function contracts for the stock Beat FX echo
+ * processor, its beat-quantizer, and the source player fixture. This is the
+ * reconstructed 1.08 effect (Off + Echo only); the DJM A9 software Beat FX
+ * list lives in bfx_fx.h. Types:
+ *
+ *   EchoRamp           linear ramp (dual L/R) with snap/retarget helpers
+ *   EchoControl        gate/dry/wet ramps + depth/time actions (echo_control)
+ *   EchoAudio          one echo unit: control + delay line + feedback + cross
+ *   EchoPlayerFixture  source telemetry the quantizer reads (BPM, playhead,
+ *                      tempo, active beat grid)
+ *   EchoBeat / EchoQuantize  grid entry + quantize bookkeeping
+ *
+ * Audio-thread functions run in place over caller-owned state; no allocation.
+ */
 #ifndef LAB_BEAT_ECHO_H
 #define LAB_BEAT_ECHO_H
 #include "lab_common.h"

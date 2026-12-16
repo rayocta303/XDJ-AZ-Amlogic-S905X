@@ -18,6 +18,7 @@
 #define BFX_FX_H
 #include <stdint.h>
 #include "lab_common.h"
+#include "cfx_dsp.h"
 
 /* Delay-pool float count to allocate for one unit (covers the four
  * memory-hungry cores; only one is ever live at a time, so a single
@@ -41,7 +42,27 @@ enum {
 };
 
 /* One Beat-FX unit. Allocate (and the delay pool) outside the audio thread.
- * Pool float count is `bfx_fx_pool_size(fs)`; init once at startup. */
+ * Pool float count is `bfx_fx_pool_size(fs)`; init once at startup. The
+ * struct is embedded by value (e.g. `static LabBfxFx g_bfx_fx` in
+ * audio_shim.c), so the complete definition lives here, not an opaque tag. */
+struct LabBfxFx {
+  float fs;
+  float *pool;
+  int cap;
+  union {
+    cfx_fecho fecho;
+    cfx_space space;
+    cfx_zip zip;
+    cfx_gcomp gcomp;
+    cfx_pitch pitch;
+    cfx_csweep csweep;
+  } fx;
+  int kind;      /* K_* last installed, K_NONE */
+  unsigned type; /* last accepted BFX_* */
+  float sig_color; /* signature COLOR knob (0..1) giving the type its character */
+  float sig_param; /* signature PARAMETER knob (-1..1) */
+  float last_bpm;
+};
 typedef struct LabBfxFx LabBfxFx;
 
 /* Delay-pool float count for one unit at fs (max of the memory-hungry cores). */

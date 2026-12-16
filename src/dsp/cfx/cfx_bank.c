@@ -12,33 +12,8 @@
 #include "cfx_dsp.h"
 #include <string.h>
 
-/* One instance of each RRMODS core; only the selected kind is live. */
-union CfxAny {
-  cfx_crush crush;
-  cfx_sweep sweep;
-  cfx_space space;
-  cfx_noise noise;
-  cfx_pitch pitch;
-  cfx_jet jet;
-  cfx_gcomp gcomp;
-  cfx_fecho fecho;
-  cfx_trem trem;
-  cfx_zip zip;
-  cfx_csweep csweep;
-  cfx_vowel vowel;
-};
-
-typedef struct CfxBank {
-  float fs;
-  union CfxAny fx;
-  float *pool;
-  int cap;
-  int kind; /* EF_* last installed, -1 = none */
-  int cur;  /* EF_* currently running (EF_OFF = passthrough) */
-  unsigned type;
-  float color, param;
-} CfxBank;
-
+/* The CfxBank type (and its CfxAny union) is defined in cfx_bank.h so that
+ * dsp_graph.h can embed `CfxBank bank[4]` by value. */
 enum {
   EF_OFF = 0,
   EF_SWEEP, EF_SPACE, EF_NOISE,

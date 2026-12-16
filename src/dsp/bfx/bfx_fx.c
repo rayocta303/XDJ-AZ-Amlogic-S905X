@@ -28,29 +28,11 @@
 #include "cfx_dsp.h"
 #include <string.h>
 
-/* Per-type core kinds (the cfx cores, plus K_NONE for the ring-driven types). */
+/* Per-type core kinds (the cfx cores, plus K_NONE for the ring-driven types).
+ * The complete LabBfxFx struct lives in bfx_fx.h (embedded by value there). */
 enum {
   K_NONE = -1,
   K_FECHO, K_SPACE, K_ZIP, K_GCOMP, K_PITCH, K_CSWEEP
-};
-
-struct LabBfxFx {
-  float fs;
-  float *pool;
-  int cap;
-  union {
-    cfx_fecho fecho;
-    cfx_space space;
-    cfx_zip zip;
-    cfx_gcomp gcomp;
-    cfx_pitch pitch;
-    cfx_csweep csweep;
-  } fx;
-  int kind;      /* K_* last installed, K_NONE */
-  unsigned type; /* last accepted BFX_* */
-  float sig_color; /* signature COLOR knob (0..1) giving the type its character */
-  float sig_param; /* signature PARAMETER knob (-1..1) */
-  float last_bpm;
 };
 
 int bfx_fx_pool_size(float fs) {

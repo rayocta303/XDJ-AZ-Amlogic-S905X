@@ -18,8 +18,36 @@
 #define CFX_BANK_H
 #include <stdint.h>
 #include "lab_common.h"
+#include "cfx_dsp.h"
 
-typedef struct CfxBank CfxBank;
+/* One instance of each RRMODS core; only the selected kind is live. */
+union CfxAny {
+  cfx_crush crush;
+  cfx_sweep sweep;
+  cfx_space space;
+  cfx_noise noise;
+  cfx_pitch pitch;
+  cfx_jet jet;
+  cfx_gcomp gcomp;
+  cfx_fecho fecho;
+  cfx_trem trem;
+  cfx_zip zip;
+  cfx_csweep csweep;
+  cfx_vowel vowel;
+};
+
+/* Complete type: LabDspGraph embeds `CfxBank bank[4]` by value, so the
+ * struct (not an opaque tag) must be visible to dsp_graph.h. */
+typedef struct CfxBank {
+  float fs;
+  union CfxAny fx;
+  float *pool;
+  int cap;
+  int kind; /* EF_* last installed, -1 = none */
+  int cur;  /* EF_* currently running (EF_OFF = passthrough) */
+  unsigned type;
+  float color, param;
+} CfxBank;
 
 /* Slice 'pool' (cap floats) into this channel's effect delay lines.
  * Returns 1 on success; a too-small pool leaves the affected effects

@@ -45,6 +45,7 @@
 
 #include "channel_eq.h"
 #include "dsp_graph.h"
+#include "beat_extra.h"
 #include "xdj_az_shm.h"
 
 #define LOG_TAG "[audio_shim] "
@@ -94,6 +95,7 @@ static int g_shm_fd = -1;
 static LabDspGraph *g_graph = NULL;
 static uint32_t g_last_dsp_seq = 0;
 static bool g_dsp_active = false;
+static Stereo s_beat_scratch[DSP_BLOCK_FRAMES];
 
 /* Residue buffer for 64-frame block processing (10 channels float from EP147: 4
  * decks stereo + aux) */
@@ -171,7 +173,7 @@ static void init_shm(void) {
           g_shm->eq_mid[c] = 0.5f;
           g_shm->eq_low[c] = 0.5f;
           g_shm->eq_mode[c] = 0;      /* 0 = EQ, 1 = Isolator */
-          g_shm->cfx_type[c] = 1;     /* 1 = Filter */
+          g_shm->cfx_type[c] = 0;     /* 0 = Off (bank layout, see cfx_bank.h) */
           g_shm->cfx_color[c] = 0.5f; /* Center = Dry */
           g_shm->cfx_param[c] = 0.5f;
           g_shm->cross_assign[c] = 0; /* 0 = THRU */
@@ -181,6 +183,10 @@ static void init_shm(void) {
         g_shm->headphones_gain = 1.0f;
         g_shm->cue_master_mix = 0.0f; /* Default 100% CUE */
         g_shm->cue_mask = 0x00;       /* All Cues off by default */
+        g_shm->beat_extra_mode = 0;   /* Extra Beat FX off (passthrough) */
+        g_shm->bfx_power = 0;
+        g_shm->bfx_depth = 1.0f;      /* Fully wet while active */
+        g_shm->bfx_beat_ms = 500;     /* 1/2 beat @ 120 BPM */
         g_shm->dsp_seq++;
       }
     }
@@ -210,6 +216,9 @@ static void init_dsp(void) {
     fprintf(stderr, LOG_TAG "ERROR: lab_dsp_graph_init failed\n");
     return;
   }
+
+  /* Extra Beat FX (Backspin / Rev Roll) state, ring lives outside the graph */
+  beat_extra_init();
 
   const LabEqTables *tables = get_embedded_eq_tables();
   if (tables && lab_eq_tables_valid(tables)) {
@@ -631,6 +640,28 @@ snd_pcm_sframes_t snd_pcm_writei(snd_pcm_t *pcm, const void *buffer,
        * & Cue) */
       lab_dsp_graph_process(g_graph, s_residue_in, s_out4_buf,
                             DSP_BLOCK_FRAMES);
+
+      /* Extra Beat FX (Backspin / Rev Roll): history ring is fed by the
+       * post-graph master bus, then the effect is re-applied on the master
+       * L/R only. Exact passthrough when mode == 0 (no cost). */
+      if (g_shm) {
+        int xmode = g_shm->beat_extra_mode;
+        if (xmode) {
+          beat_extra_set_mode(xmode);
+          for (size_t f = 0; f < DSP_BLOCK_FRAMES; f++) {
+            s_beat_scratch[f].l = s_out4_buf[f * 4 + 0];
+            s_beat_scratch[f].r = s_out4_buf[f * 4 + 1];
+          }
+          beat_extra_feed(s_beat_scratch, DSP_BLOCK_FRAMES);
+          beat_extra_run(s_beat_scratch, s_beat_scratch, DSP_BLOCK_FRAMES,
+                         g_shm->bfx_power ? 1 : 0, g_shm->bfx_depth,
+                         g_shm->bfx_beat_ms);
+          for (size_t f = 0; f < DSP_BLOCK_FRAMES; f++) {
+            s_out4_buf[f * 4 + 0] = s_beat_scratch[f].l;
+            s_out4_buf[f * 4 + 1] = s_beat_scratch[f].r;
+          }
+        }
+      }
 
       for (size_t f = 0; f < DSP_BLOCK_FRAMES; f++) {
         size_t bi = f * 10;

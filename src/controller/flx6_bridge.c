@@ -378,6 +378,23 @@ static const int s_bfx_fractions[9][2] = {
 };
 static int s_bfx_frac_idx = 3; /* Default: 1/2 beat */
 
+/* Active Sound Color FX bank (0..3). The 3 physical Sound Color buttons
+ * drive slots 1..3 of the active bank; the 4th button toggles the bank.
+ * type = bank*4 + slot (see cfx_bank.h). 0 = Off. */
+static int s_cfx_bank = 0;
+
+static unsigned cfx_slot_type(unsigned slot) {
+    return (unsigned)s_cfx_bank * 4u + slot;
+}
+
+/* Apply a Sound Color FX type to every channel and refresh shared memory. */
+static void cfx_publish(unsigned type) {
+    if (!g_shm) return;
+    for (int c = 0; c < 4; c++) g_shm->cfx_type[c] = (uint8_t)type;
+    g_shm->cfx_bank = (uint8_t)s_cfx_bank;
+    g_shm->dsp_seq++;
+}
+
 int rbp_beatfx_numer(void) {
     if (s_bfx_frac_idx >= 0 && s_bfx_frac_idx < 9) return s_bfx_fractions[s_bfx_frac_idx][0];
     return 1;
@@ -615,19 +632,39 @@ void send_rx_key_fl(int key, int op, int sch, long val, float fval, long lval) {
     case K_SPACE:
     case K_CRUSH:
     case K_SWEEP: {
-        int cfx_type = 1;
+        /* Sound Color FX, bank model (see cfx_bank.h, type = bank*4+slot):
+         *   K_FILTER  -> slot 1 of the active bank
+         *   K_DUBECHO -> slot 2
+         *   K_NOISE   -> slot 3
+         *   K_SWEEP   -> next bank (wraps 3 -> 0)
+         *   K_SPACE   -> previous bank (wraps 0 -> 3)
+         *   K_CRUSH   -> FX off (type 0)
+         * Bank 0: Sweep/Space/Noise . Bank 1: Crush/Jet/GComp
+         * Bank 2: Trem/Zip/CSweep    . Bank 3: Vowel/Pitch/FEcho */
+        unsigned slot = 1;
         uint8_t mask = MIXER_MASK_SCFX_FILTER;
-        if (key == K_FILTER)       { cfx_type = 1; mask = MIXER_MASK_SCFX_FILTER; }
-        else if (key == K_DUBECHO) { cfx_type = 4; mask = MIXER_MASK_SCFX_DUBECHO; }
-        else if (key == K_NOISE)   { cfx_type = 2; mask = MIXER_MASK_SCFX_NOISE; }
-        else if (key == K_SPACE)   { cfx_type = 5; mask = MIXER_MASK_SCFX_SPACE; }
-        else if (key == K_CRUSH)   { cfx_type = 6; mask = MIXER_MASK_SCFX_CRUSH; }
-        else if (key == K_SWEEP)   { cfx_type = 3; mask = MIXER_MASK_SCFX_SWEEP; }
+        int bank_step = 0;
+        if (key == K_FILTER)       { slot = 1; mask = MIXER_MASK_SCFX_FILTER; }
+        else if (key == K_DUBECHO) { slot = 2; mask = MIXER_MASK_SCFX_DUBECHO; }
+        else if (key == K_NOISE)   { slot = 3; mask = MIXER_MASK_SCFX_NOISE; }
+        else if (key == K_SWEEP)   { bank_step = +1; }
+        else if (key == K_SPACE)   { bank_step = -1; }
 
-        if (g_shm) {
-            for (int c = 0; c < 4; c++) g_shm->cfx_type[c] = cfx_type;
-            g_shm->dsp_seq++;
+        if (bank_step) {
+            s_cfx_bank = ((s_cfx_bank + bank_step) % 4 + 4) % 4;
+            cfx_publish(0); /* new bank starts clean (FX off) */
+            g_frame_mixer[MIXER_OFF_BTN_ROW2] &= ~(MIXER_MASK_SCFX_SPACE | MIXER_MASK_SCFX_DUBECHO |
+                                                   MIXER_MASK_SCFX_CRUSH | MIXER_MASK_SCFX_SWEEP |
+                                                   MIXER_MASK_SCFX_NOISE | MIXER_MASK_SCFX_FILTER);
+            g_frame_mixer[MIXER_OFF_BTN_ROW2] |= (bank_step > 0) ? MIXER_MASK_SCFX_SWEEP
+                                                                 : MIXER_MASK_SCFX_SPACE;
+            send_bus_frame(SUBUCOM_BUS_MIXER, g_frame_mixer);
+            break;
         }
+
+        unsigned type = (key == K_CRUSH) ? 0u : cfx_slot_type(slot);
+        cfx_publish(type);
+
         g_frame_mixer[MIXER_OFF_BTN_ROW2] &= ~(MIXER_MASK_SCFX_SPACE | MIXER_MASK_SCFX_DUBECHO |
                                                MIXER_MASK_SCFX_CRUSH | MIXER_MASK_SCFX_SWEEP |
                                                MIXER_MASK_SCFX_NOISE | MIXER_MASK_SCFX_FILTER);
@@ -805,12 +842,27 @@ void send_rx_key_fl(int key, int op, int sch, long val, float fval, long lval) {
     case K_BFX:
         if (is_press) g_frame_mixer[MIXER_OFF_FX_SEL] ^= MIXER_MASK_FX_ON;
         send_bus_frame(SUBUCOM_BUS_MIXER, g_frame_mixer);
+        /* Mirror Beat FX power into shared memory so the audio shim can gate
+         * the extra Beat FX effects (Backspin / Rev Roll). */
+        if (g_shm) {
+            g_shm->bfx_power = rbp_beatfx_on() ? 1 : 0;
+            g_shm->dsp_seq++;
+        }
         break;
 
     case K_BFXTYPE: {
         uint8_t type_nibble = ((uint8_t)val & 0x0F) << 4;
         g_frame_mixer[MIXER_OFF_FX_SEL] = (g_frame_mixer[MIXER_OFF_FX_SEL] & 0x0F) | type_nibble;
         send_bus_frame(SUBUCOM_BUS_MIXER, g_frame_mixer);
+        /* Map the FX selector to the extra Beat FX layer: 'Roll' (type 9,
+         * the FLX6 FX2-3 slot) becomes Rev Roll; everything else leaves the
+         * extra layer off so stock Beat FX behavior is untouched. Backspin
+         * (mode 1) has no stock FX type on the FLX6 — set it from the host
+         * by writing g_shm->beat_extra_mode = 1 directly. */
+        if (g_shm) {
+            g_shm->beat_extra_mode = (val == 9) ? 2 : 0;
+            g_shm->dsp_seq++;
+        }
         break;
     }
 
@@ -842,6 +894,11 @@ void send_rx_key_fl(int key, int op, int sch, long val, float fval, long lval) {
         uint16_t val10 = (uint16_t)(fval * 1023.0f);
         local_set10(g_frame_mixer, MX_REG_BFX_DEPTH, val10);
         send_bus_frame(SUBUCOM_BUS_MIXER, g_frame_mixer);
+        /* Mirror the wet/dry depth to the extra Beat FX (Backspin/Rev Roll) */
+        if (g_shm) {
+            g_shm->bfx_depth = fval;
+            g_shm->dsp_seq++;
+        }
         break;
     }
 

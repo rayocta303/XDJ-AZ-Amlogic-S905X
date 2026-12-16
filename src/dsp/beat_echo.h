@@ -1,6 +1,6 @@
 #ifndef LAB_BEAT_ECHO_H
 #define LAB_BEAT_ECHO_H
-#include "cfx_filter.h"
+#include "lab_common.h"
 #include <stdint.h>
 typedef struct {float step[2],target[2],current[2];uint32_t count,length;float inverse;uint8_t done,pad[3];} EchoRamp;
 typedef struct {uint32_t rate,max_samples,counter,time_changed;float depth;EchoRamp gate,dry,wet;} EchoControl;

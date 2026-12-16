@@ -69,13 +69,9 @@ TOUCH_SRCS    := $(SRC_DIR)/shims/touch_shim.c \
 $(OUT_DIR)/libtouch_shim.so: $(TOUCH_SRCS)
 	$(CC) $(CFLAGS) $(INC_FLAGS) $^ -o $@ $(LDFLAGS) -lm -lX11
 
-DSP_SRCS      := $(SRC_DIR)/dsp/cfx_filter.c \
-                 $(SRC_DIR)/dsp/cfx_crush.c \
-                 $(SRC_DIR)/dsp/cfx_dubecho.c \
-                 $(SRC_DIR)/dsp/cfx_noise.c \
-                 $(SRC_DIR)/dsp/cfx_space.c \
-                 $(SRC_DIR)/dsp/cfx_sweep.c \
-                 $(SRC_DIR)/dsp/cfx_manager.c \
+DSP_SRCS      := $(SRC_DIR)/dsp/cfx_bank.c \
+                 $(SRC_DIR)/dsp/beat_extra.c \
+                 $(SRC_DIR)/dsp/lab_common.c \
                  $(SRC_DIR)/dsp/channel_eq.c \
                  $(SRC_DIR)/dsp/channel_eq_tables.c \
                  $(SRC_DIR)/dsp/deck_mix.c \

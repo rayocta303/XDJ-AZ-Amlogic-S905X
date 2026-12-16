@@ -2,7 +2,7 @@
  * Native evidence: analysis/dsp-oracle/EQ-ISOLATOR.md. */
 #ifndef LAB_CHANNEL_EQ_H
 #define LAB_CHANNEL_EQ_H
-#include "cfx_filter.h"
+#include "lab_common.h"
 #include <stdint.h>
 typedef struct { int32_t step,magnitude,timing,target,current,count; uint8_t done,pad[3]; } LabEqIndexRamp;
 typedef struct { float step[2],target[2],current[2]; uint32_t count,length; float inverse; uint8_t done,pad[3]; } LabEqGainRamp;

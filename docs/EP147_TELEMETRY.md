@@ -490,10 +490,17 @@ typedef struct {
     float    eq_high[4], eq_mid[4], eq_low[4];
     uint8_t  eq_mode[4];
 
-    /* Sound Color FX */
+    /* Sound Color FX (RRMODS 4-bank layout; type = bank*4+slot, 0..15, 16=Noise+) */
+    uint8_t  cfx_bank;             /* active bank for the FLX6 Sound Color buttons */
     uint8_t  cfx_type[4];
     float    cfx_color[4], cfx_param[4];
-    
+
+    /* Extra Beat FX (RRMODS beatx port): 0 off, 1 Backspin, 2 Rev Roll */
+    uint8_t  beat_extra_mode;
+    uint8_t  bfx_power;            /* Beat FX ON/OFF mirrored from the FLX6 bridge */
+    float    bfx_depth;           /* wet/dry 0..1 */
+    uint32_t bfx_beat_ms;         /* one beat length in ms */
+
     uint32_t dsp_seq;
 
     /* Sample-Accurate Playhead & Transport Telemetry */

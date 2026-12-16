@@ -184,10 +184,10 @@ Skrip CLI master lengkap untuk mengontrol seluruh fungsionalitas hardware dan UI
 - **Latar Belakang**:
   Sebelumnya sinyal audio keluar dari EP147 berupa 10-channel interleaved float tanpa DSP internal, dan suara tidak keluar dari DDJ-FLX6 karena mismatch format integer S24 dan initial gain `0.0`.
 - **Implementasi**:
-  1. **Porting C Modules dari `p:\az-runtime-lab`**:
-     - Sound Color FX: `cfx_filter.c`, `cfx_crush.c`, `cfx_dubecho.c`, `cfx_noise.c`, `cfx_space.c`, `cfx_sweep.c`, `cfx_manager.c`.
+  1. **Porting C Modules dari `p:\az-runtime-lab`** (Color FX lama RX3 diganti RRMODS 2026-12):
+     - Sound Color FX: `cfx_dsp.h` (inti 13 efek RRMODS, header-only, GPL-3.0 — lihat `THIRD_PARTY_NOTICES.md`), `cfx_bank.c` (layer 4-bank menggantikan `cfx_manager` RX3).
+     - Beat FX: `beat_fx.c`, `beat_echo.c`, `beat_manager.c`, `beat_grid.c`, `beat_quantize.c`, `beat_control.c`, + `beat_extra.c` (Backspin/Rev Roll, port algoritma RRMODS beatx).
      - 4-Deck Mixing & Routing: `deck_mix.c`, `dsp_graph.c`, `dsp_control.c`, `headphone_dsp.c`.
-     - Beat FX: `beat_fx.c`, `beat_echo.c`, `beat_manager.c`, `beat_grid.c`, `beat_quantize.c`, `beat_control.c`.
   2. **Authentic Pioneer EQ/Isolator Curve Tables**:
      - Diekstrak 16.464 byte kurva filter otentik Pioneer dari firmware binary `p:\rbp\extracted\rbp` (`channel-eq-tables.bin`).
      - Disematkan ke `src/dsp/channel_eq_tables.c` dan dilampirkan langsung ke DSP Graph saat startup.
@@ -227,7 +227,7 @@ Skrip CLI master lengkap untuk mengontrol seluruh fungsionalitas hardware dan UI
 - **Solusi yang Telah Diterapkan**:
   1. **Zero-Cost ARM64 Hardware Flush-to-Zero (`src/dsp/fast_fz.h`)**:
      - Mengaktifkan bit 24 (`FPCR.FZ`) dan bit 25 (`FPCR.DN`) di register FPU ARM64 saat inisialisasi thread audio.
-     - Menyederhanakan seluruh operasi `_fz()`, `mul()`, `add()`, `sub()` di semua modul filter (`cfx_filter.c`, `channel_eq.c`, `cfx_sweep.c`, `cfx_dubecho.c`, `cfx_noise.c`, `cfx_crush.c`, `beat_*.c`) menjadi operasi FPU native 1-siklus tanpa memory access.
+     - Menyederhanakan seluruh operasi `_fz()`, `mul()`, `add()`, `sub()` di semua modul filter (modul Color FX RX3 lama, kini `cfx_dsp.h` RRMODS + `cfx_bank.c`; `channel_eq.c`, `beat_*.c`) menjadi operasi FPU native 1-siklus tanpa memory access.
   2. **Tabel Ambang Batas Linier VU Meter (`src/shims/audio_shim.c`)**:
      - Menggantikan `log10()` dengan threshold linier konstan pre-computed (`0.01585f`, `0.1f`, `0.3162f`, `0.631f`, `0.891f`, `1.059f`).
   3. **Intersepsi Buffer ALSA 1024 Frame (`src/shims/audio_shim.c`)**:

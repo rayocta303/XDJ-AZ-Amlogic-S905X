@@ -60,10 +60,7 @@ int lab_dsp_graph_set_eq(LabDspGraph *g, unsigned c, unsigned mode, float high,
   return 1;
 }
 static void cfx(LabDspGraph *g, unsigned c, Stereo *audio) {
-  unsigned previous = g->channel[c].manager.eq_reset_requests;
-  lab_cfx_manager_process(&g->channel[c], audio, 64);
-  if (g->eq_tables && previous != g->channel[c].manager.eq_reset_requests)
-    lab_channel_eq_reset_selected(&g->equalizer[c]);
+  cfx_bank_process(&g->bank[c], (const float *)audio, (float *)audio, 64);
 }
 #ifdef LAB_HEADPHONE_DSP
 int lab_dsp_graph_attach_headphones(LabDspGraph *g, LabHeadphoneDsp *h,
@@ -96,7 +93,7 @@ int lab_dsp_graph_init(LabDspGraph *g, unsigned rate, const LabMix *mix) {
   g->mix_target = initial;
   lab_mix_ramp_init(&g->mix, &initial);
   for (unsigned c = 0; c < 4; c++) {
-    lab_cfx_manager_init(&g->channel[c]);
+    cfx_bank_init(&g->bank[c], rate, g->cfx_pool[c], CFX_BANK_POOL_CAP);
     g->controls[c] = (LabCfxControl){0, 0.5f, 0.5f};
   }
   g->initialized = GRAPH_READY;
@@ -128,16 +125,10 @@ int lab_dsp_graph_set_mix(LabDspGraph *g, const LabMix *s, size_t frames) {
 }
 int lab_dsp_graph_set_cfx(LabDspGraph *g, unsigned c, unsigned type,
                           float color, float parameter) {
-  if (!ready(g) || c >= 4 ||
-      (type != 0 && type != 1 && type != 2 && type != 3 && type != 4 &&
-       type != 5 && type != 6) ||
-      !unit(color) || !unit(parameter))
+  if (!ready(g) || c >= 4 || type > 16 || !unit(color) || !unit(parameter))
     return -1;
-  LabCfxManager *m = &g->channel[c];
-  if (m->manager.phase != 0 && m->manager.phase != 5)
-    return 0;
-  filter_manager_request(&m->manager, (int)type);
-  lab_cfx_manager_controls(m, color, parameter);
+  if (cfx_bank_set(&g->bank[c], type, color, parameter) != 1)
+    return -1;
   g->controls[c] = (LabCfxControl){type, color, parameter};
   return 1;
 }
@@ -159,10 +150,8 @@ int lab_dsp_graph_process(LabDspGraph *g, const float *in, float *out,
    * operate takes its new insertion point on the following block. */
   int post[4], pre_eq[4], any_post = 0;
   for (unsigned c = 0; c < 4; c++) {
-    FilterManager *m = &g->channel[c].manager;
-    int active = m->active;
-    post[c] = active == 4 || active == 5;
-    pre_eq[c] = active == 2 || active == 3;
+    post[c] = cfx_bank_is_post(&g->bank[c]);
+    pre_eq[c] = cfx_bank_is_pre(&g->bank[c]);
     any_post |= post[c];
   }
   float coefficients[64][15];

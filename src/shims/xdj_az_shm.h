@@ -43,11 +43,28 @@ typedef struct {
     float    eq_low[4];
     uint8_t  eq_mode[4];            /* 0=EQ, 1=Isolator */
 
-    /* Sound Color FX per channel */
-    uint8_t  cfx_type[4];           /* 0=Off, 1=Filter, 2=Noise, 3=Sweep, 4=Dub Echo, 5=Space, 6=Crush */
+    /* Sound Color FX per channel (RRMODS 13-effect bank layout; type = bank*4+slot,
+     * 0..15, plus 16 = Noise+. See cfx_bank.h. 0 = Off.)
+     * cfx_bank (0..3) selects the active bank for the FLX6 Sound Color
+     * buttons; the physical buttons drive slots 1..3 of that bank. */
+    uint8_t  cfx_bank;
+    uint8_t  cfx_type[4];
     float    cfx_color[4];          /* 0.0..1.0 (0.5=center off) */
     float    cfx_param[4];          /* 0.0..1.0 parameter */
-    
+
+    /* Extra Beat FX: 0 = off, 1 = Backspin, 2 = Rev Roll (applied to the
+     * master bus; see beat_extra.h). Default 0. */
+    uint8_t  beat_extra_mode;
+    /* Beat FX power (ON/OFF button) mirrored by the FLX6 bridge; gates the
+     * extra Beat FX effects so they only fire while Beat FX is on. 0/1. */
+    uint8_t  bfx_power;
+    /* Extra Beat FX wet/dry depth (0.0 dry .. 1.0 wet), mirrors K_DEPTH.
+     * Default 1.0 (fully wet). */
+    float    bfx_depth;
+    /* One beat length in ms used by the extra Beat FX (spin / roll length).
+     * Default 1000 (120 BPM). */
+    uint32_t bfx_beat_ms;
+
     uint32_t dsp_seq;               /* Incremented on DSP control updates */
 
     /* Playhead position in samples and transport telemetry from EP147 */

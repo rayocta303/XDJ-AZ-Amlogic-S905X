@@ -1,6 +1,6 @@
 #ifndef LAB_BEAT_GRID_H
 #define LAB_BEAT_GRID_H
-#include "beat_manager.h"
+#include "bfx_manager.h"
 #define BEAT_GRID_MAX_BEATS 262144u
 /* Immutable after preparation. The last entry is a safe native end sentinel. */
 typedef struct BeatGridSnapshot BeatGridSnapshot;

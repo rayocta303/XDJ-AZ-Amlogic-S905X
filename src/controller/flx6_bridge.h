@@ -148,6 +148,11 @@ int hotcue_delete(int deck, int pad);
 
 void *mixer_engine(void);
 
+/* Map a FLX6 native FX-switch position (0 Delay, 1 Echo, 3 Spiral, 4 Reverb,
+ * 6 Flanger, 9 Roll; see map_flx6.c flx6_slots) to the DJM A9 Beat-FX
+ * registry type (bfx_fx.h BFX_*); unmapped positions -> BFX_OFF. */
+int flx6_bfx_to_registry(int native_pos);
+
 /* Bridge lifecycle */
 void az_bridge_init(void);
 void az_bridge_set_midi_fd(int fd);

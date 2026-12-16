@@ -495,11 +495,17 @@ typedef struct {
     uint8_t  cfx_type[4];
     float    cfx_color[4], cfx_param[4];
 
-    /* Extra Beat FX (RRMODS beatx port): 0 off, 1 Backspin, 2 Rev Roll */
+    /* DJM A9 Beat FX (software engine, see src/dsp/bfx_fx.h) selected on the
+     * master bus: 0 Off, 1 Echo, 2 Delay, 3 Reverb, 4 Flanger, 5 Transient,
+     * 6 Pitch, 7 Spiral, 8 Roll, 9 Backspin, 10 Rev Roll. */
+    uint8_t  bfx_type;
+    /* Legacy extra Beat FX ring (0 off, 1 Backspin, 2 Rev Roll) -- superseded
+     * by bfx_type (the engine drives bfx_extra internally); retained for ABI
+     * stability. */
     uint8_t  beat_extra_mode;
-    uint8_t  bfx_power;            /* Beat FX ON/OFF mirrored from the FLX6 bridge */
+    uint8_t  bfx_power;            /* Beat FX ON/OFF engage gate from the FLX6 bridge */
     float    bfx_depth;           /* wet/dry 0..1 */
-    uint32_t bfx_beat_ms;         /* one beat length in ms */
+    uint32_t bfx_beat_ms;         /* one beat length in ms (echo/roll/spin time) */
 
     uint32_t dsp_seq;
 

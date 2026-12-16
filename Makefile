@@ -70,18 +70,19 @@ $(OUT_DIR)/libtouch_shim.so: $(TOUCH_SRCS)
 	$(CC) $(CFLAGS) $(INC_FLAGS) $^ -o $@ $(LDFLAGS) -lm -lX11
 
 DSP_SRCS      := $(SRC_DIR)/dsp/cfx_bank.c \
-                 $(SRC_DIR)/dsp/beat_extra.c \
+                 $(SRC_DIR)/dsp/bfx_fx.c \
+                 $(SRC_DIR)/dsp/bfx_extra.c \
                  $(SRC_DIR)/dsp/lab_common.c \
-                 $(SRC_DIR)/dsp/channel_eq.c \
-                 $(SRC_DIR)/dsp/channel_eq_tables.c \
-                 $(SRC_DIR)/dsp/deck_mix.c \
+                 $(SRC_DIR)/dsp/eq_channel.c \
+                 $(SRC_DIR)/dsp/eq_channel_tables.c \
+                 $(SRC_DIR)/dsp/mix_deck.c \
                  $(SRC_DIR)/dsp/dsp_graph.c \
-                 $(SRC_DIR)/dsp/beat_fx.c \
-                 $(SRC_DIR)/dsp/beat_echo.c \
-                 $(SRC_DIR)/dsp/beat_manager.c \
-                 $(SRC_DIR)/dsp/beat_grid.c \
-                 $(SRC_DIR)/dsp/beat_quantize.c \
-                 $(SRC_DIR)/dsp/beat_control.c \
+                 $(SRC_DIR)/dsp/bfx_engine.c \
+                 $(SRC_DIR)/dsp/bfx_echo.c \
+                 $(SRC_DIR)/dsp/bfx_manager.c \
+                 $(SRC_DIR)/dsp/bfx_grid.c \
+                 $(SRC_DIR)/dsp/bfx_quantize.c \
+                 $(SRC_DIR)/dsp/bfx_control.c \
                  $(SRC_DIR)/dsp/dsp_control.c \
                  $(SRC_DIR)/dsp/headphone_dsp.c
 
@@ -120,11 +121,12 @@ FLX6_SRCS     := $(SRC_DIR)/controller/flx6_main.c \
                  $(SRC_DIR)/controller/map_flx6.c \
                  $(SRC_DIR)/controller/ctrl_map.c \
                  $(SRC_DIR)/controller/flx6_bridge.c \
+                 $(SRC_DIR)/controller/ctrl_router.c \
                  $(SRC_DIR)/controller/padmode_zone.c \
                  $(SRC_DIR)/controller/rbp_vu.c \
                  $(SRC_DIR)/controller/rbp_led.c
 
-$(OUT_DIR)/flx6_controls: $(FLX6_SRCS) $(SRC_DIR)/controller/ctrl_map.h $(SRC_DIR)/controller/flx6_bridge.h $(SRC_DIR)/controller/padmode_zone.h $(SRC_DIR)/controller/rbp_vu.h $(SRC_DIR)/controller/rbp_led.h $(SRC_DIR)/shims/xdj_az_abi64.h $(SRC_DIR)/shims/xdj_az_shm.h
+$(OUT_DIR)/flx6_controls: $(FLX6_SRCS) $(SRC_DIR)/controller/ctrl_map.h $(SRC_DIR)/controller/flx6_bridge.h $(SRC_DIR)/controller/ctrl_router.h $(SRC_DIR)/controller/padmode_zone.h $(SRC_DIR)/controller/rbp_vu.h $(SRC_DIR)/controller/rbp_led.h $(SRC_DIR)/shims/xdj_az_abi64.h $(SRC_DIR)/shims/xdj_az_shm.h
 	$(CC) -O2 -Wall -Wextra -pthread -std=gnu11 -D_GNU_SOURCE $(INC_FLAGS) $(FLX6_SRCS) -o $@ -lrt -lm
 
 # VNC / Web Remote Real-Time Touch Bridge
@@ -144,11 +146,12 @@ TEST_FLX6_SRCS := $(TEST_DIR)/test_flx6_mapping.c \
                   $(SRC_DIR)/controller/map_flx6.c \
                   $(SRC_DIR)/controller/ctrl_map.c \
                   $(SRC_DIR)/controller/flx6_bridge.c \
+                  $(SRC_DIR)/controller/ctrl_router.c \
                   $(SRC_DIR)/controller/padmode_zone.c \
                   $(SRC_DIR)/controller/rbp_vu.c \
                   $(SRC_DIR)/controller/rbp_led.c
 
-$(OUT_DIR)/test_flx6_mapping: $(TEST_FLX6_SRCS) $(SRC_DIR)/controller/ctrl_map.h $(SRC_DIR)/controller/flx6_bridge.h $(SRC_DIR)/controller/padmode_zone.h $(SRC_DIR)/controller/rbp_vu.h $(SRC_DIR)/controller/rbp_led.h $(SRC_DIR)/shims/xdj_az_abi64.h
+$(OUT_DIR)/test_flx6_mapping: $(TEST_FLX6_SRCS) $(SRC_DIR)/controller/ctrl_map.h $(SRC_DIR)/controller/flx6_bridge.h $(SRC_DIR)/controller/ctrl_router.h $(SRC_DIR)/controller/padmode_zone.h $(SRC_DIR)/controller/rbp_vu.h $(SRC_DIR)/controller/rbp_led.h $(SRC_DIR)/shims/xdj_az_abi64.h
 	$(CC) -O2 -Wall -pthread $(INC_FLAGS) $(TEST_FLX6_SRCS) -o $@ -lrt -lm
 
 check: tests

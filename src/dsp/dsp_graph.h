@@ -1,10 +1,10 @@
 #ifndef LAB_DSP_GRAPH_H
 #define LAB_DSP_GRAPH_H
-#include "deck_mix.h"
+#include "mix_deck.h"
 #include "cfx_bank.h"
 #include <stdint.h>
-#include "beat_fx.h"
-#include "channel_eq.h"
+#include "bfx_engine.h"
+#include "eq_channel.h"
 #ifdef LAB_HEADPHONE_DSP
 #include "headphone_dsp.h"
 #endif

@@ -1,4 +1,4 @@
-#include "channel_eq.h"
+#include "eq_channel.h"
 #include <string.h>
 #include <math.h>
 #include "fast_fz.h"

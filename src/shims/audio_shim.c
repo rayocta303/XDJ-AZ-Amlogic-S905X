@@ -43,9 +43,9 @@
 #include <time.h>
 #include <unistd.h>
 
-#include "channel_eq.h"
+#include "eq_channel.h"
 #include "dsp_graph.h"
-#include "beat_extra.h"
+#include "bfx_fx.h"
 #include "xdj_az_shm.h"
 
 #define LOG_TAG "[audio_shim] "
@@ -92,14 +92,19 @@ static xdj_az_shared_t *g_shm = NULL;
 static int g_shm_fd = -1;
 
 /* DSP Engine State */
+#define DSP_BLOCK_FRAMES 64
 static LabDspGraph *g_graph = NULL;
 static uint32_t g_last_dsp_seq = 0;
 static bool g_dsp_active = false;
 static Stereo s_beat_scratch[DSP_BLOCK_FRAMES];
+/* DJM A9 Beat-FX engine (master bus) + its delay-line pool (allocated once,
+ * no audio-thread allocation). */
+static LabBfxFx g_bfx_fx;
+static float s_bfx_pool[BFX_FX_POOL_CAP];
+static int g_last_bfx_type = -1;
 
 /* Residue buffer for 64-frame block processing (10 channels float from EP147: 4
  * decks stereo + aux) */
-#define DSP_BLOCK_FRAMES 64
 static float s_residue_in[DSP_BLOCK_FRAMES * 10];
 static size_t s_residue_count = 0;
 
@@ -183,6 +188,7 @@ static void init_shm(void) {
         g_shm->headphones_gain = 1.0f;
         g_shm->cue_master_mix = 0.0f; /* Default 100% CUE */
         g_shm->cue_mask = 0x00;       /* All Cues off by default */
+        g_shm->bfx_type = BFX_OFF;    /* DJM A9 Beat-FX registry: Off */
         g_shm->beat_extra_mode = 0;   /* Extra Beat FX off (passthrough) */
         g_shm->bfx_power = 0;
         g_shm->bfx_depth = 1.0f;      /* Fully wet while active */
@@ -217,8 +223,13 @@ static void init_dsp(void) {
     return;
   }
 
-  /* Extra Beat FX (Backspin / Rev Roll) state, ring lives outside the graph */
-  beat_extra_init();
+  /* DJM A9 Beat-FX engine on the master bus. The engine re-initializes the
+   * Backspin/Rev Roll ring (bfx_extra) itself, so no separate call is needed. */
+  int pool_cap = bfx_fx_pool_size(44100.f);
+  if (pool_cap > (int)sizeof(s_bfx_pool) / sizeof(s_bfx_pool[0]))
+    pool_cap = (int)sizeof(s_bfx_pool) / sizeof(s_bfx_pool[0]);
+  bfx_fx_init(&g_bfx_fx, 44100.f, s_bfx_pool, pool_cap);
+  bfx_fx_set(&g_bfx_fx, BFX_OFF);
 
   const LabEqTables *tables = get_embedded_eq_tables();
   if (tables && lab_eq_tables_valid(tables)) {
@@ -266,6 +277,14 @@ static void sync_dsp_from_shm(void) {
                          g_shm->eq_mid[c], g_shm->eq_low[c]);
     lab_dsp_graph_set_cfx(g_graph, c, g_shm->cfx_type[c], g_shm->cfx_color[c],
                           g_shm->cfx_param[c]);
+  }
+
+  /* DJM A9 Beat-FX type on the master bus. Re-install only on a change so the
+   * active core keeps its state between control updates. */
+  if (g_last_bfx_type != g_shm->bfx_type) {
+    g_last_bfx_type = g_shm->bfx_type;
+    if (bfx_fx_set(&g_bfx_fx, g_shm->bfx_type) != 1)
+      bfx_fx_set(&g_bfx_fx, BFX_OFF);
   }
 }
 
@@ -641,25 +660,21 @@ snd_pcm_sframes_t snd_pcm_writei(snd_pcm_t *pcm, const void *buffer,
       lab_dsp_graph_process(g_graph, s_residue_in, s_out4_buf,
                             DSP_BLOCK_FRAMES);
 
-      /* Extra Beat FX (Backspin / Rev Roll): history ring is fed by the
-       * post-graph master bus, then the effect is re-applied on the master
-       * L/R only. Exact passthrough when mode == 0 (no cost). */
+      /* DJM A9 Beat FX (software): applied on the master L/R, driven by the
+       * SHM bfx_type registry + power/depth/beat. In-place, exact passthrough
+       * at BFX_OFF or when the effect is off. */
       if (g_shm) {
-        int xmode = g_shm->beat_extra_mode;
-        if (xmode) {
-          beat_extra_set_mode(xmode);
-          for (size_t f = 0; f < DSP_BLOCK_FRAMES; f++) {
-            s_beat_scratch[f].l = s_out4_buf[f * 4 + 0];
-            s_beat_scratch[f].r = s_out4_buf[f * 4 + 1];
-          }
-          beat_extra_feed(s_beat_scratch, DSP_BLOCK_FRAMES);
-          beat_extra_run(s_beat_scratch, s_beat_scratch, DSP_BLOCK_FRAMES,
-                         g_shm->bfx_power ? 1 : 0, g_shm->bfx_depth,
-                         g_shm->bfx_beat_ms);
-          for (size_t f = 0; f < DSP_BLOCK_FRAMES; f++) {
-            s_out4_buf[f * 4 + 0] = s_beat_scratch[f].l;
-            s_out4_buf[f * 4 + 1] = s_beat_scratch[f].r;
-          }
+        for (size_t f = 0; f < DSP_BLOCK_FRAMES; f++) {
+          s_beat_scratch[f].l = s_out4_buf[f * 4 + 0];
+          s_beat_scratch[f].r = s_out4_buf[f * 4 + 1];
+        }
+        float bpm = (g_shm->bfx_beat_ms > 0) ? 60000.0f / (float)g_shm->bfx_beat_ms : 120.0f;
+        bfx_fx_process(&g_bfx_fx, s_beat_scratch, s_beat_scratch,
+                       DSP_BLOCK_FRAMES, g_shm->bfx_power ? 1 : 0,
+                       g_shm->bfx_depth, g_shm->bfx_beat_ms, bpm);
+        for (size_t f = 0; f < DSP_BLOCK_FRAMES; f++) {
+          s_out4_buf[f * 4 + 0] = s_beat_scratch[f].l;
+          s_out4_buf[f * 4 + 1] = s_beat_scratch[f].r;
         }
       }
 

@@ -1,4 +1,4 @@
-/* beat_extra.h -- XDJ-AZ extra Beat FX (Backspin & Rev Roll).
+/* bfx_extra.h -- XDJ-AZ extra Beat FX (Backspin & Rev Roll).
  *
  * Ported from the RRMODS beatx algorithm (GPL-3.0, see THIRD_PARTY_NOTICES.md).
  * Instead of hooking the RR firmware's BeatEffectManager vtable, the AZ
@@ -9,8 +9,8 @@
  * Modes: 0 = off (stock behavior only), 1 = backspin, 2 = rev roll.
  * Audio thread: no locks, no allocation, no logging.
  */
-#ifndef BEAT_EXTRA_H
-#define BEAT_EXTRA_H
+#ifndef BFX_EXTRA_H
+#define BFX_EXTRA_H
 #include <stdint.h>
 #include "lab_common.h"
 

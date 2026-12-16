@@ -1,4 +1,4 @@
-#include "beat_fx.h"
+#include "bfx_engine.h"
 #include <string.h>
 #include <math.h>
 static void ramp(EchoRamp *r,unsigned n,float value){r->length=n;r->inverse=1.0f/n;r->done=1;for(unsigned k=0;k<2;k++)r->current[k]=r->target[k]=value;}

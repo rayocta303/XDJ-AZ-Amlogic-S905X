@@ -24,6 +24,7 @@
 #include <math.h>
 
 #include "ctrl_map.h"
+#include "ctrl_router.h"
 #include "flx6_bridge.h"
 #include "rbp_led.h"
 #include "xdj_az_abi64.h"
@@ -33,6 +34,24 @@
 #define UDP_TARGET_PORT    9999
 
 uint32_t g_dummy_mixer_route[4] = {0, 1, 2, 3};
+
+/* DJM A9 Beat-FX registry types (mirror src/dsp/bfx_fx.h BFX_* values; kept
+ * local so the controller layer does not link against the DSP). */
+enum { BFX_OFF = 0, BFX_ECHO = 1, BFX_DELAY = 2, BFX_REVERB = 3, BFX_FLANGER = 4,
+       BFX_TRANSIENT = 5, BFX_PITCH = 6, BFX_SPIRAL = 7, BFX_ROLL = 8, BFX_BACKSPIN = 9,
+       BFX_REVROLL = 10 };
+
+int flx6_bfx_to_registry(int native_pos) {
+    switch (native_pos) {
+    case 0: return BFX_DELAY;    /* FX1-1 */
+    case 1: return BFX_ECHO;     /* FX1-2 */
+    case 3: return BFX_SPIRAL;   /* FX1-3 */
+    case 4: return BFX_REVERB;   /* FX2-1 */
+    case 6: return BFX_FLANGER;  /* FX2-2 */
+    case 9: return BFX_ROLL;     /* FX2-3 */
+    default: return BFX_OFF;
+    }
+}
 
 static int g_sock_fd = -1;
 static struct sockaddr_in g_udp_addr;
@@ -190,6 +209,10 @@ void az_bridge_init(void) {
             g_shm = (xdj_az_shared_t*)p;
         }
     }
+    /* Route the generic DSP-control publish layer through the controller's
+     * SHM handle. flx6_bridge now writes those fields only via ctrl_router
+     * (transport telemetry + subucom/MIDI hardware stays here). */
+    ctrl_router_attach_shm(g_shm);
 }
 
 /* Mixer Engine setters/getters */
@@ -212,10 +235,7 @@ void me_set_channel_fader(int input, float f) {
     else if (input == 3) local_set10(g_frame_mixer, MX_REG_CH4_FADER, fader10);
     send_bus_frame(SUBUCOM_BUS_MIXER, g_frame_mixer);
 
-    if (g_shm) {
-        g_shm->channel_gain[input] = f;
-        g_shm->dsp_seq++;
-    }
+    ctrl_router_set_channel_gain(input, f);
 }
 
 float me_get_channel_fader(int input) {
@@ -231,10 +251,7 @@ void me_set_crossfader(float f) {
     local_set10(g_frame_mixer, MX_REG_CROSSFADER, xfader10);
     send_bus_frame(SUBUCOM_BUS_MIXER, g_frame_mixer);
 
-    if (g_shm) {
-        g_shm->cross_position = f;
-        g_shm->dsp_seq++;
-    }
+    ctrl_router_set_crossfader(f);
 }
 
 float me_get_crossfader(void) {
@@ -246,10 +263,7 @@ void me_set_crossfader_assign(int input, int assign) {
     /* assign: 0 = Thru, 1 = A (-1), 2 = B (+1) */
     int val = (assign == 1) ? -1 : (assign == 2 ? 1 : 0);
     g_xfader_assign[input] = val;
-    if (g_shm) {
-        g_shm->cross_assign[input] = val;
-        g_shm->dsp_seq++;
-    }
+    ctrl_router_set_cross_assign(input, (int8_t)val);
 }
 
 int me_get_crossfader_assign(int input) {
@@ -268,11 +282,7 @@ int me_get_crossfader_curve(void) {
 
 void me_set_cue(int idx, int on) {
     if (idx < 0 || idx >= 4) return;
-    if (g_shm) {
-        if (on) g_shm->cue_mask |= (1 << idx);
-        else    g_shm->cue_mask &= ~(1 << idx);
-        g_shm->dsp_seq++;
-    }
+    ctrl_router_set_cue(idx, on);
     uint8_t cue_masks[4] = {MIXER_MASK_CUE1, MIXER_MASK_CUE2, MIXER_MASK_CUE3, MIXER_MASK_CUE4};
     if (on) g_frame_mixer[MIXER_OFF_BTN_ROW1] |= cue_masks[idx];
     else    g_frame_mixer[MIXER_OFF_BTN_ROW1] &= ~cue_masks[idx];
@@ -287,11 +297,7 @@ int me_get_cue(int idx) {
 }
 
 void me_set_master_cue(int on) {
-    if (g_shm) {
-        if (on) g_shm->cue_mask |= 0x10;
-        else    g_shm->cue_mask &= ~0x10;
-        g_shm->dsp_seq++;
-    }
+    ctrl_router_set_master_cue(on);
     if (on) g_frame_mixer[MIXER_OFF_BTN_ROW2] |= MIXER_MASK_MASTER_CUE;
     else    g_frame_mixer[MIXER_OFF_BTN_ROW2] &= ~MIXER_MASK_MASTER_CUE;
     send_bus_frame(SUBUCOM_BUS_MIXER, g_frame_mixer);
@@ -389,10 +395,7 @@ static unsigned cfx_slot_type(unsigned slot) {
 
 /* Apply a Sound Color FX type to every channel and refresh shared memory. */
 static void cfx_publish(unsigned type) {
-    if (!g_shm) return;
-    for (int c = 0; c < 4; c++) g_shm->cfx_type[c] = (uint8_t)type;
-    g_shm->cfx_bank = (uint8_t)s_cfx_bank;
-    g_shm->dsp_seq++;
+    ctrl_router_publish_cfx(type, s_cfx_bank);
 }
 
 int rbp_beatfx_numer(void) {
@@ -681,10 +684,7 @@ void send_rx_key_fl(int key, int op, int sch, long val, float fval, long lval) {
         else if (c == 2) local_set10(g_frame_mixer, MX_REG_CH3_COLOR, val10);
         else if (c == 3) local_set10(g_frame_mixer, MX_REG_CH4_COLOR, val10);
         send_bus_frame(SUBUCOM_BUS_MIXER, g_frame_mixer);
-        if (g_shm) {
-            g_shm->cfx_color[c] = fval;
-            g_shm->dsp_seq++;
-        }
+        ctrl_router_set_cfx_color(c, fval);
         break;
     }
 
@@ -707,10 +707,7 @@ void send_rx_key_fl(int key, int op, int sch, long val, float fval, long lval) {
         else if (c == 2) local_set10(g_frame_mixer, MX_REG_CH3_HI, val10);
         else if (c == 3) local_set10(g_frame_mixer, MX_REG_CH4_HI, val10);
         send_bus_frame(SUBUCOM_BUS_MIXER, g_frame_mixer);
-        if (g_shm) {
-            g_shm->eq_high[c] = fval;
-            g_shm->dsp_seq++;
-        }
+        ctrl_router_set_eq(c, 0, fval);
         break;
     }
 
@@ -722,10 +719,7 @@ void send_rx_key_fl(int key, int op, int sch, long val, float fval, long lval) {
         else if (c == 2) local_set10(g_frame_mixer, MX_REG_CH3_MID, val10);
         else if (c == 3) local_set10(g_frame_mixer, MX_REG_CH4_MID, val10);
         send_bus_frame(SUBUCOM_BUS_MIXER, g_frame_mixer);
-        if (g_shm) {
-            g_shm->eq_mid[c] = fval;
-            g_shm->dsp_seq++;
-        }
+        ctrl_router_set_eq(c, 1, fval);
         break;
     }
 
@@ -737,10 +731,7 @@ void send_rx_key_fl(int key, int op, int sch, long val, float fval, long lval) {
         else if (c == 2) local_set10(g_frame_mixer, MX_REG_CH3_LOW, val10);
         else if (c == 3) local_set10(g_frame_mixer, MX_REG_CH4_LOW, val10);
         send_bus_frame(SUBUCOM_BUS_MIXER, g_frame_mixer);
-        if (g_shm) {
-            g_shm->eq_low[c] = fval;
-            g_shm->dsp_seq++;
-        }
+        ctrl_router_set_eq(c, 2, fval);
         break;
     }
 
@@ -756,10 +747,7 @@ void send_rx_key_fl(int key, int op, int sch, long val, float fval, long lval) {
         uint16_t val10 = (uint16_t)(fval * 1023.0f);
         local_set10(g_frame_mixer, MX_REG_HP_MIX, val10);
         send_bus_frame(SUBUCOM_BUS_MIXER, g_frame_mixer);
-        if (g_shm) {
-            g_shm->cue_master_mix = fval;
-            g_shm->dsp_seq++;
-        }
+        ctrl_router_set_cue_master_mix(fval);
         break;
     }
 
@@ -767,10 +755,7 @@ void send_rx_key_fl(int key, int op, int sch, long val, float fval, long lval) {
         uint16_t val10 = (uint16_t)(fval * 1023.0f);
         local_set10(g_frame_mixer, MX_REG_HP_LEVEL, val10);
         send_bus_frame(SUBUCOM_BUS_MIXER, g_frame_mixer);
-        if (g_shm) {
-            g_shm->headphones_gain = fval;
-            g_shm->dsp_seq++;
-        }
+        ctrl_router_set_headphones_gain(fval);
         break;
     }
 
@@ -778,10 +763,7 @@ void send_rx_key_fl(int key, int op, int sch, long val, float fval, long lval) {
         uint16_t val10 = (uint16_t)(fval * 1023.0f);
         local_set10(g_frame_mixer, MX_REG_MASTER_LEVEL, val10);
         send_bus_frame(SUBUCOM_BUS_MIXER, g_frame_mixer);
-        if (g_shm) {
-            g_shm->master_gain = fval;
-            g_shm->dsp_seq++;
-        }
+        ctrl_router_set_master_gain(fval);
         break;
     }
 
@@ -842,27 +824,20 @@ void send_rx_key_fl(int key, int op, int sch, long val, float fval, long lval) {
     case K_BFX:
         if (is_press) g_frame_mixer[MIXER_OFF_FX_SEL] ^= MIXER_MASK_FX_ON;
         send_bus_frame(SUBUCOM_BUS_MIXER, g_frame_mixer);
-        /* Mirror Beat FX power into shared memory so the audio shim can gate
-         * the extra Beat FX effects (Backspin / Rev Roll). */
-        if (g_shm) {
-            g_shm->bfx_power = rbp_beatfx_on() ? 1 : 0;
-            g_shm->dsp_seq++;
-        }
+        /* Beat FX engage gate so the engine applies the selected DJM A9 effect. */
+        ctrl_router_set_bfx_power(rbp_beatfx_on() ? 1 : 0);
         break;
 
     case K_BFXTYPE: {
         uint8_t type_nibble = ((uint8_t)val & 0x0F) << 4;
         g_frame_mixer[MIXER_OFF_FX_SEL] = (g_frame_mixer[MIXER_OFF_FX_SEL] & 0x0F) | type_nibble;
         send_bus_frame(SUBUCOM_BUS_MIXER, g_frame_mixer);
-        /* Map the FX selector to the extra Beat FX layer: 'Roll' (type 9,
-         * the FLX6 FX2-3 slot) becomes Rev Roll; everything else leaves the
-         * extra layer off so stock Beat FX behavior is untouched. Backspin
-         * (mode 1) has no stock FX type on the FLX6 — set it from the host
-         * by writing g_shm->beat_extra_mode = 1 directly. */
-        if (g_shm) {
-            g_shm->beat_extra_mode = (val == 9) ? 2 : 0;
-            g_shm->dsp_seq++;
-        }
+        /* Map the FLX6 native FX-switch position to the DJM A9 Beat-FX
+         * registry (bfx_type) the software engine applies on the master bus.
+         * The FLX6 exposes six slots: Delay(0) Echo(1) Spiral(3) Reverb(4)
+         * Flanger(6) Roll(9). Backspin/RevRoll are host-only extras
+         * (bfx_extra), not reachable from the FLX6. */
+        ctrl_router_set_bfx_type((unsigned)flx6_bfx_to_registry(val));
         break;
     }
 
@@ -894,11 +869,8 @@ void send_rx_key_fl(int key, int op, int sch, long val, float fval, long lval) {
         uint16_t val10 = (uint16_t)(fval * 1023.0f);
         local_set10(g_frame_mixer, MX_REG_BFX_DEPTH, val10);
         send_bus_frame(SUBUCOM_BUS_MIXER, g_frame_mixer);
-        /* Mirror the wet/dry depth to the extra Beat FX (Backspin/Rev Roll) */
-        if (g_shm) {
-            g_shm->bfx_depth = fval;
-            g_shm->dsp_seq++;
-        }
+        /* Wet/dry depth for the DJM A9 Beat-FX engine. */
+        ctrl_router_set_bfx_depth(fval);
         break;
     }
 

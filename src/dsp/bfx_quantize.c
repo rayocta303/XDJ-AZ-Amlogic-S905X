@@ -1,4 +1,4 @@
-#include "beat_echo.h"
+#include "bfx_echo.h"
 int echo_quantize_check(EchoQuantize *q,const EchoPlayerFixture *p){
  q->flag97=p->mixer_quantize;
  if(p->channel_valid&&p->beat_present&&p->mixer_quantize)return 1;

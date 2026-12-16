@@ -3,7 +3,7 @@
 **Dokumen Status & Analisis Runtime**  
 **Target Hardware:** Amlogic S905X Quad-Core ARM64 (AArch64), 2GB RAM, Armbian Linux 5.15  
 **Target Binary:** AlphaTheta XDJ-AZ `EP147` (v1.30, SHA256: `736bdc...` / patched)  
-**Terakhir Diperbarui:** 2026-11-03
+**Terakhir Diperbarui:** 2026-12-17
 
 ---
 
@@ -184,10 +184,11 @@ Skrip CLI master lengkap untuk mengontrol seluruh fungsionalitas hardware dan UI
 - **Latar Belakang**:
   Sebelumnya sinyal audio keluar dari EP147 berupa 10-channel interleaved float tanpa DSP internal, dan suara tidak keluar dari DDJ-FLX6 karena mismatch format integer S24 dan initial gain `0.0`.
 - **Implementasi**:
-  1. **Porting C Modules dari `p:\az-runtime-lab`** (Color FX lama RX3 diganti RRMODS 2026-12):
+  1. **Porting C Modules dari `p:\az-runtime-lab`** (Color FX lama RX3 diganti RRMODS 2026-12; grup `bfx_*`/`eq_*`/`mix_*` di-rapihkan 2026-12):
      - Sound Color FX: `cfx_dsp.h` (inti 13 efek RRMODS, header-only, GPL-3.0 — lihat `THIRD_PARTY_NOTICES.md`), `cfx_bank.c` (layer 4-bank menggantikan `cfx_manager` RX3).
-     - Beat FX: `beat_fx.c`, `beat_echo.c`, `beat_manager.c`, `beat_grid.c`, `beat_quantize.c`, `beat_control.c`, + `beat_extra.c` (Backspin/Rev Roll, port algoritma RRMODS beatx).
-     - 4-Deck Mixing & Routing: `deck_mix.c`, `dsp_graph.c`, `dsp_control.c`, `headphone_dsp.c`.
+     - Beat FX engine (Dormant stock, kini `bfx_*`): `bfx_engine.c`, `bfx_echo.c`, `bfx_manager.c`, `bfx_grid.c`, `bfx_quantize.c`, `bfx_control.c`, + `bfx_extra.c` (Backspin/Rev Roll, port algoritma RRMODS beatx).
+     - Beat FX DJM A9 (software): `bfx_fx.c` — registry 11 tipe efek pada master bus (lihat §9b), memakai inti `cfx_dsp.h` + ring `bfx_extra.c`.
+     - 4-Deck Mixing & Routing: `mix_deck.c`, `dsp_graph.c`, `dsp_control.c`, `headphone_dsp.c`.
   2. **Authentic Pioneer EQ/Isolator Curve Tables**:
      - Diekstrak 16.464 byte kurva filter otentik Pioneer dari firmware binary `p:\rbp\extracted\rbp` (`channel-eq-tables.bin`).
      - Disematkan ke `src/dsp/channel_eq_tables.c` dan dilampirkan langsung ke DSP Graph saat startup.
@@ -198,6 +199,51 @@ Skrip CLI master lengkap untuk mengontrol seluruh fungsionalitas hardware dan UI
      - Memperbaiki reporting channel ke EP147 sehingga 10 channel terkoneksi penuh tanpa error JUCE AudioSystem.
   4. **Initial Non-Zero Mixer Gains**:
      - Menginisialisasi default mixer fader `1.0f`, master gain `1.0f`, headphone gain `1.0f`, dan EQ flat `0.5f` di `/dev/shm/xdj_az_shared`.
+
+---
+
+## 9b. Beat FX DJM A9 (Software-Based) & Pemisahan Ringan Controller
+
+### Latar Belakang
+App `EP147` hanyalah **Player** — DSP aslinya ada di mixer/hardware (FPGA/AKM).
+Di board S905X hardware itu tidak ada, jadi seluruh DSP (routing + pemrosesan
+audio 10-channel dry EP147 → 4-channel DDJ-FLX6) di-emulasikan **software-based**
+di CPU. Modul `src/mods` (UI-mods `azmod.so`) dihapus total 2026-12 karena
+tidak termasuk build utama / preload chain.
+
+### Beat FX DJM A9 — `src/dsp/bfx_fx.{c,h}` (registry)
+Satu unit Beat FX pada master bus, di-drive dari SHM field `bfx_type`
+(ditulis `flx6_bridge` via `ctrl_router`). Daftar efek setara DJM A9 + extra:
+
+| `bfx_type` | Efek | Inti (core) |
+|:---:|---|---|
+| 0 | Off | passthrough persis |
+| 1 | Echo | `cfx_fecho` (filtered dub echo, BPM-synced) |
+| 2 | Delay | `cfx_fecho` (pendek, ringan filter) |
+| 3 | Reverb | `cfx_space` |
+| 4 | Flanger | `cfx_zip` (modulated delay, beat-synced) |
+| 5 | Transient | `cfx_gcomp` (hit gate / comp) |
+| 6 | Pitch | `cfx_pitch` |
+| 7 | Spiral | `cfx_csweep` (swept-band) |
+| 8 | Roll | `cfx_fecho` (repeat rapat) |
+| 9 | Backspin | ring `bfx_extra.c` (mode 1) |
+| 10 | Rev Roll | ring `bfx_extra.c` (mode 2) |
+
+Wet/dry (SHM `bfx_depth` × engage gate `bfx_power`) digabung ke **knob COLOR**
+core-nya (netral 0.5 = exact bypass; chase 5 ms core memberi fade on/off),
+jadi aman in-place / aliasing. Pool delay caller-supplied (dialokasi sekali di
+`audio_shim` init, bukan di audio thread). Semua inti plain C, no libm,
+rate-independent. FLX6 meng-ekspose 6 slot (Delay/Echo/Spiral/Reverb/Flanger/
+Roll); Backspin/RevRoll hanya via host (`bfx_type` 9/10).
+
+### Pemisahan ringan controller (siap FLX4)
+`src/controller/ctrl_router.{c,h}` — layer **controller-agnostic** untuk
+publish kontrol DSP (mixer/EQ/Color FX/Beat FX) ke SHM yang dikonsumsi
+`audio_shim`. `flx6_bridge.c` kini hanya melakukan konversi hardware FLX6
+(subucom frames / MIDI / LED) + telemetri transport; seluruh penulisan field
+kontrol DSP dialihkan ke `ctrl_router_*`. Controller baru (FLX4) tinggal
+memetakan hardware-nya lalu memanggil publisher `ctrl_router` yang sama —
+tanpa mengimplementasikan ulang tulis SHM.
 
 ---
 

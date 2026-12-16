@@ -1,4 +1,4 @@
-#include "deck_mix.h"
+#include "mix_deck.h"
 #include <math.h>
 static int unit(float x){return isfinite(x)&&x>=0&&x<=1;}
 int lab_mix_valid(const LabMix *s){

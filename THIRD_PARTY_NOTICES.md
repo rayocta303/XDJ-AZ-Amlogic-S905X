@@ -13,11 +13,16 @@ Kode pihak ketiga yang termasuk dalam repo ini.
     Filter Echo, Tremolo, Zip, Classic Sweep, Vowel). Plain C, tanpa libm,
     tanpa alokasi, rate-independent. Copyright header asli dipertahankan di
     file-nya.
-  - `src/dsp/beat_extra.c` / `src/dsp/beat_extra.h` — port algoritma
+  - `src/dsp/bfx_extra.c` / `src/dsp/bfx_extra.h` — port algoritma
     `RRMODS/source/src/mods/beatx/beatx.c` (Backspin & Rev Roll: ring-buffer
     + interpolasi linear + spin curve). Adaptasi: ring di-feed dari pipeline
     DSP AZ (bukan hook vtable firmware RR), beat-length & depth diberikan
-    caller per block.
+    caller per block. (Dinamai ulang dari `beat_extra.*` saat perapihan grup
+    `bfx_*`, 2026-12.)
+
+Catatan: engine Beat FX DJM A9 (`src/dsp/bfx_fx.{c,h}`, 2026-12) adalah kode
+AZ **baru** (bukan turunan RRMODS); ia hanya **memakai** inti `cfx_dsp.h`
+& `bfx_extra.c` milik RRMODS di atas. Inti tersebut tetap di bawah GPL-3.0.
 
 **Mekanisme yang TIDAK diambil** (ketergantungan pada alamat vtable firmware
 RR 1.08, tidak kompatibel EP147/XDJ-AZ): `RRMODS/source/src/mods/colorfx/

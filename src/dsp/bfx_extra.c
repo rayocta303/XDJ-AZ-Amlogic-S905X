@@ -10,7 +10,7 @@
  *
  * Modes: 0 off (passthrough, ring not fed), 1 backspin, 2 rev roll.
  */
-#include "beat_extra.h"
+#include "bfx_extra.h"
 #include <string.h>
 
 #define RING (1 << 18)                    /* frames: 5.9 s at 44.1 kHz */

@@ -1,4 +1,4 @@
-#include "beat_manager.h"
+#include "bfx_manager.h"
 #include <math.h>
 #include <string.h>
 #include "fast_fz.h"

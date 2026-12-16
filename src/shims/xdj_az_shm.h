@@ -52,8 +52,13 @@ typedef struct {
     float    cfx_color[4];          /* 0.0..1.0 (0.5=center off) */
     float    cfx_param[4];          /* 0.0..1.0 parameter */
 
+    /* DJM A9 Beat-FX type selected on the master bus (see bfx_fx.h):
+     * 0 Off, 1 Echo, 2 Delay, 3 Reverb, 4 Flanger, 5 Transient, 6 Pitch,
+     * 7 Spiral, 8 Roll, 9 Backspin, 10 Rev Roll. Driven by the FLX6 FX
+     * selector; the engine applies it on the master bus. Default 0 (Off). */
+    uint8_t  bfx_type;
     /* Extra Beat FX: 0 = off, 1 = Backspin, 2 = Rev Roll (applied to the
-     * master bus; see beat_extra.h). Default 0. */
+     * master bus; see bfx_extra.h). Default 0. */
     uint8_t  beat_extra_mode;
     /* Beat FX power (ON/OFF button) mirrored by the FLX6 bridge; gates the
      * extra Beat FX effects so they only fire while Beat FX is on. 0/1. */

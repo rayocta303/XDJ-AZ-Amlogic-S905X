@@ -1,6 +1,6 @@
 #ifndef LAB_BEAT_MANAGER_ECHO_H
 #define LAB_BEAT_MANAGER_ECHO_H
-#include "beat_echo.h"
+#include "bfx_echo.h"
 typedef struct {
  unsigned target,next_target,active,remembered,type,next_type,phase;
  EchoRamp fade,dry,long_ramp;float depth;

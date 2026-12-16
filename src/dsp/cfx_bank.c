@@ -200,7 +200,7 @@ int cfx_bank_set(CfxBank *b, unsigned type, float color, float parameter) {
   return 1;
 }
 
-int cfx_bank_set(CfxBank *b, const float *in, float *out, int n) {
+void cfx_bank_process(CfxBank *b, const float *in, float *out, int n) {
   if (!b || n <= 0)
     return;
   switch (b->cur) {

@@ -1,4 +1,4 @@
-#include "beat_grid.h"
+#include "bfx_grid.h"
 #include <stdlib.h>
 #include <string.h>
 struct BeatGridSnapshot {unsigned count;EchoBeat beats[];};

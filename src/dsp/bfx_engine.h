@@ -1,7 +1,7 @@
 #ifndef LAB_BEAT_FX_H
 #define LAB_BEAT_FX_H
-#include "beat_manager.h"
-#include "beat_grid.h"
+#include "bfx_manager.h"
+#include "bfx_grid.h"
 /* Allocate outside audio callback. One shared effect owns eight seconds history. */
 typedef struct {BeatManagerEcho manager;EchoAudio echo;EchoQuantize quantize;EchoPlayerFixture player;BeatGridBinding grid;unsigned source_id;Stereo ring[352800];} LabBeatFx;
 void lab_beat_fx_reset(LabBeatFx *);

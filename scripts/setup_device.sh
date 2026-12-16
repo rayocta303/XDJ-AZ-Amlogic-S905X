@@ -119,7 +119,6 @@ mkdir -p /home/root/settings/cabinet/encryption
 if [ -d /root/.xdj_cabinet_backup/encryption ]; then
     cp -a /root/.xdj_cabinet_backup/encryption/* /home/root/settings/cabinet/encryption/ 2>/dev/null || true
 fi
-touch /home/root/settings/azmod-onelibrarykey.on
 
 cat << 'EOF' > /home/root/settings/wifi.json
 {

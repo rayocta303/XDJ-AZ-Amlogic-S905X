@@ -527,10 +527,10 @@ typedef struct {
 
 ## 12. Automated Diagnostic & Telemetry Capture Pipeline
 
-The repository provides automated diagnostics in `tools/capture_sample.py` and `tools/snap.cmd`:
+The repository provided automated diagnostics in `tools/capture_sample.py` and `tools/snap.cmd` (removed during the 2026-12 structure cleanup; history available in git):
 
 ```
-tools/snap.cmd [tag]
+tools/snap.cmd [tag]   # (script no longer in tree)
 ```
 
 ### Captured Data Artifacts (Stored in `out/snapshot/snapshot_YYYYMMDD_HHMMSS[_tag]/`)

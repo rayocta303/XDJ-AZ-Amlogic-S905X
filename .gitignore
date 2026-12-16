@@ -1,9 +1,10 @@
-# Firmware archives and binary updates
+# Firmware archives, binary updates and local runtime artifacts
 *.iso
 *.img
 *.tar.gz
 *.bin
 XDJAZv*
+firmware/
 
 # Build artifacts
 build/

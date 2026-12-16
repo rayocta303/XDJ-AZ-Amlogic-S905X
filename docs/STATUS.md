@@ -38,7 +38,7 @@ Seluruh pemeriksaan hardware i.MX telah berhasil diakali menggunakan rantai `LD_
    - Web Remote HTML5 `noVNC` aktif di port `5800` (`http://192.168.137.227:5800/vnc.html`).
    - `vnc_touch_bridge` aktif mengonversi klik pointer browser/VNC menjadi touch input.
 3. **Optimasi Performa & Binary Patches**:
-   - Diterapkan 19 patch statis & dinamis melalui `tools/patch_az.py`:
+   - Diterapkan 19 patch statis & dinamis melalui `tools/patch_az.py` (skrip dihapus saat cleanup struktur 2026-12, riwayat di git):
      - Unlock 60 FPS refresh rate (menggantikan default 30 FPS timer).
      - Subpixel waveform rendering.
      - JUCE UI timers dipercepat dari 33ms ke 16ms.
@@ -97,7 +97,7 @@ Seluruh pemeriksaan hardware i.MX telah berhasil diakali menggunakan rantai `LD_
      - **Navigation (Ch 6)**: Rotary Browse (CC 64), Push/Enter (Note 65), Back (Note 101), View Toggle (Note 122), Shift+View Source (Note 104), Shift+Load 1 Utility (Note 88), Load 1..4 (Notes 70..73).
      - **Pads (Ch 7..14)**: Performance Pads 1..8 pada Deck 1..4.
 
-### Master Panel Control Script (`tools/send_panel.py`):
+### Master Panel Control Script (`tools/send_panel.py` — skrip dihapus saat cleanup struktur 2026-12, riwayat di git):
 Skrip CLI master lengkap untuk mengontrol seluruh fungsionalitas hardware dan UI XDJ-AZ:
 - **Views**: `source`, `browse`, `waveform`, `menu` / `utility`, `taglist`, `playlist`, `search`
 - **Navigation**: `scroll <delta>`, `scroll_down`, `scroll_up`, `enter`, `back`
@@ -124,7 +124,7 @@ Skrip CLI master lengkap untuk mengontrol seluruh fungsionalitas hardware dan UI
    - Plugin ALSA `plug` secara otomatis dan transparan melakukan:
      - Downmixing / perutean 8 channel EP147 ke 4 channel hardware DDJ-FLX6 (Ch 0..1 -> Master L/R RCA, Ch 2..3 -> Headphone Cue L/R).
      - Konversi format sample dari 32-bit container `S24_LE` ke 24-bit 3-byte packed `S24_3LE` dengan zero CPU overhead.
-2. **Audio Interception Shim (`src/audio_shim.c`)**:
+2. **Audio Interception Shim (`src/shims/audio_shim.c`)**:
    - Meng-intersep `snd_pcm_open()` agar seluruh stream playback diarahkan ke device `"default"`.
    - Meng-intersep `snd_pcm_writei()` untuk menangkap buffer audio live secara real-time.
 3. **Verifikasi Hardware**:
@@ -154,14 +154,14 @@ Skrip CLI master lengkap untuk mengontrol seluruh fungsionalitas hardware dan UI
   - `0x7F`: Red Clip (+3 dB)
 
 ### Solusi & Implementasi:
-1. **Shared Memory Bus (`include/xdj_az_shm.h`)**:
+1. **Shared Memory Bus (`src/shims/xdj_az_shm.h`)**:
    - Mengimplementasikan POSIX shared memory ring `/dev/shm/xdj_az_shared` untuk pertukaran data ultra-low latency (< 1ms) antar-proses.
-2. **Real-time Live Audio Peak Metering (`src/audio_shim.c`)**:
+2. **Real-time Live Audio Peak Metering (`src/shims/audio_shim.c`)**:
    - Pada `snd_pcm_writei()`, sampel PCM 24-bit dipindai untuk menghitung amplitude peak Master L/R dan Cue L/R.
    - Amplitude dikonversi ke skala desibel (dB) dan dipetakan ke 7-step band VU FLX6, kemudian dituliskan langsung ke shared memory.
-3. **Hardware MOSI LED Feedback (`src/subucom_emu.c`)**:
+3. **Hardware MOSI LED Feedback (`src/shims/subucom_emu.c`)**:
    - Meng-intersep payload `IOCTL_MOSI_TRANSFER` dan `write()` dari EP147, mengekstrak status LED platter jog, tombol Track Loaded, Play/Cue LED, dan menyimpannya di shared memory.
-4. **Native FLX6 Controller Bridge (`src/flx6_controls.c`)**:
+4. **Native FLX6 Controller Bridge (`src/controller/flx6_controls.c`)**:
    - Membaca shared memory setiap 25ms (40 Hz update rate) dan mengirimkan MIDI Out aktual ke `/dev/snd/midiC1D0`:
      - 4-Channel VU Meter LEDs (`0xB0..0xB3, 0x02, val`).
      - Track Loaded button illumination (Ch 15 / `0x9F`, Notes 0..3).
@@ -191,7 +191,7 @@ Skrip CLI master lengkap untuk mengontrol seluruh fungsionalitas hardware dan UI
   2. **Authentic Pioneer EQ/Isolator Curve Tables**:
      - Diekstrak 16.464 byte kurva filter otentik Pioneer dari firmware binary `p:\rbp\extracted\rbp` (`channel-eq-tables.bin`).
      - Disematkan ke `src/dsp/channel_eq_tables.c` dan dilampirkan langsung ke DSP Graph saat startup.
-  3. **Native 10-Channel Float Audio Pipeline (`src/audio_shim.c`)**:
+  3. **Native 10-Channel Float Audio Pipeline (`src/shims/audio_shim.c`)**:
      - Menerima 10-channel float interleaved (`FLOAT_LE`) dari EP147 dalam blok 64-frame (latency 1.45ms).
      - Memproses audio melalui CFX -> EQ/Isolator -> Faders -> Crossfader -> Master & Headphone Routing.
      - Mengalirkan 4-channel float langsung ke ALSA plug device DDJ-FLX6 (`hw:CARD=DDJFLX6,DEV=0` / `S24_3LE`).
@@ -208,7 +208,7 @@ Skrip CLI master lengkap untuk mengontrol seluruh fungsionalitas hardware dan UI
     - `frame[9]`: Bit 1 (`0x02`) adalah Platter Touch. Bit 2 (`0x04`) adalah Arah Putaran (Forward = 1, Backward = 0).
     - `frame[10..11]`: 16-bit posisi akumulator (little-endian, skala 0.81x).
     - `frame[12..13]`: 16-bit rotation period (`round(1800000 * dt / abs(ticks))`), bernilai `0xFFFF` saat diam/stasioner.
-- **Implementasi (`src/flx6_controls.c`)**:
+- **Implementasi (`src/controller/flx6_controls.c`)**:
   - Platter Touch (Note 0x36): Bit 1 diset pada `frame[9]` dan period `0xFFFF` (Vinyl hold / pause instan). Saat dilepas, bit 1 dibersihkan dan playback berlanjut mulus.
   - Jog Turn (CC 0x21, 0x22, 0x23, 0x29): Akumulasi sub-tick, kalkulasi mikrodetik period per perputaran, dan set bit 2 arah putaran.
   - Idle Watcher: Interval 25ms mengecek bila putaran berhenti >= 50ms, otomatis mereset period ke `0xFFFF` sehingga scratching berhenti akurat tanpa drift.
@@ -225,12 +225,12 @@ Skrip CLI master lengkap untuk mengontrol seluruh fungsionalitas hardware dan UI
   3. **441.000 Panggilan `isfinite()` / detik**: Looping verifikasi 640 elemen di `lab_dsp_graph_process()` setiap 1.45 ms.
   4. **ALSA Hardware Buffer Terlalu Kecil (256 frame = 5.8 ms)**: USB Isochronous DAC (DDJ-FLX6) kehabisan buffer saat terjadi jitter CPU.
 - **Solusi yang Telah Diterapkan**:
-  1. **Zero-Cost ARM64 Hardware Flush-to-Zero (`include/fast_fz.h`)**:
+  1. **Zero-Cost ARM64 Hardware Flush-to-Zero (`src/dsp/fast_fz.h`)**:
      - Mengaktifkan bit 24 (`FPCR.FZ`) dan bit 25 (`FPCR.DN`) di register FPU ARM64 saat inisialisasi thread audio.
      - Menyederhanakan seluruh operasi `_fz()`, `mul()`, `add()`, `sub()` di semua modul filter (`cfx_filter.c`, `channel_eq.c`, `cfx_sweep.c`, `cfx_dubecho.c`, `cfx_noise.c`, `cfx_crush.c`, `beat_*.c`) menjadi operasi FPU native 1-siklus tanpa memory access.
-  2. **Tabel Ambang Batas Linier VU Meter (`src/audio_shim.c`)**:
+  2. **Tabel Ambang Batas Linier VU Meter (`src/shims/audio_shim.c`)**:
      - Menggantikan `log10()` dengan threshold linier konstan pre-computed (`0.01585f`, `0.1f`, `0.3162f`, `0.631f`, `0.891f`, `1.059f`).
-  3. **Intersepsi Buffer ALSA 1024 Frame (`src/audio_shim.c`)**:
+  3. **Intersepsi Buffer ALSA 1024 Frame (`src/shims/audio_shim.c`)**:
      - Mengintersep `snd_pcm_hw_params_set_buffer_size_near` untuk mengalokasikan 1024 frame (23.2 ms headroom) ke hardware DAC FLX6, sembari tetap melaporkan 256 frame ke EP147.
   4. **Optimasi Compiler (`Makefile`)**:
      - Menambahkan flag `-O3 -fno-math-errno` pada target build `libaudio_shim.so`.

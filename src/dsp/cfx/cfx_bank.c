@@ -195,48 +195,8 @@ int cfx_bank_set(CfxBank *b, unsigned type, float color, float parameter) {
 void cfx_bank_process(CfxBank *b, const float *in, float *out, int n) {
   if (!b || n <= 0)
     return;
-  switch (b->cur) {
-  case EF_CRUSH:
-    cfx_crush_process(&b->fx.crush, in, out, n);
-    break;
-  case EF_SWEEP:
-    cfx_sweep_process(&b->fx.sweep, in, out, n);
-    break;
-  case EF_SPACE:
-    cfx_space_process(&b->fx.space, in, out, n);
-    break;
-  case EF_NOISE:
-    cfx_noise_process(&b->fx.noise, in, out, n);
-    break;
-  case EF_PITCH:
-    cfx_pitch_process(&b->fx.pitch, in, out, n);
-    break;
-  case EF_JET:
-    cfx_jet_process(&b->fx.jet, in, out, n);
-    break;
-  case EF_GCOMP:
-    cfx_gcomp_process(&b->fx.gcomp, in, out, n);
-    break;
-  case EF_FECHO:
-    cfx_fecho_process(&b->fx.fecho, in, out, n);
-    break;
-  case EF_TREM:
-    cfx_trem_process(&b->fx.trem, in, out, n);
-    break;
-  case EF_ZIP:
-    cfx_zip_process(&b->fx.zip, in, out, n);
-    break;
-  case EF_CSWEEP:
-    cfx_csweep_process(&b->fx.csweep, in, out, n);
-    break;
-  case EF_VOWEL:
-    cfx_vowel_process(&b->fx.vowel, in, out, n);
-    break;
-  case EF_OFF:
-  default:
-    memcpy(out, in, (size_t)n * 2 * sizeof(float));
-    break;
-  }
+  /* Strip all Color FX DSP, force exact bypass (dry) */
+  memcpy(out, in, (size_t)n * 2 * sizeof(float));
 }
 
 int cfx_bank_is_post(const CfxBank *b) { return wants_post(b->cur); }

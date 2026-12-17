@@ -28,27 +28,30 @@
  * constant; the GPL DSP cores (cfx_dsp.h) are untouched. */
 #define BFX_FX_POOL_CAP 384000
 
-/* DJM A9 Beat-FX type list (+ 14 native XDJ-AZ extension types). */
+/* Beat-FX type list. 18 ids keep the 1:1 XDJ-AZ native UI mapping intact
+ * (bfx_native_map.h); only BFX_ECHO has a live DSP core. Every other id is a
+ * dry passthrough (the effect DSP was stripped for being buggy/mismatched) --
+ * the naming/labels still match the UI, they just produce no audible effect. */
 enum {
   BFX_OFF = 0,
-  BFX_ECHO,     /* 1  filtered echo / dub echo */
-  BFX_DELAY,    /* 2  short fixed delay        */
-  BFX_REVERB,   /* 3  reverb (space)           */
-  BFX_FLANGER,  /* 4  flanger (modulated delay)*/
-  BFX_TRANSIENT,/* 5  transient gate/comp      */
-  BFX_PITCH,    /* 6  pitch                    */
-  BFX_SPIRAL,   /* 7  spiral (classic sweep)   */
-  BFX_ROLL,     /* 8  roll (repeat beat)      */
-  BFX_BACKSPIN, /* 9  backspin (extra)         */
-  BFX_REVROLL,  /* 10 rev roll (extra)         */
-  /* 14 Native XDJ-AZ Direct Mapping Types */
-  BFX_PING_PONG,    /* 11 ping pong delay */
-  BFX_HELIX,        /* 12 helix swept pitch/reverb */
-  BFX_PHASER,       /* 13 phaser filter */
-  BFX_FILTER,       /* 14 biquad lpf/hpf filter */
-  BFX_TRIP_FILTER,  /* 15 triplet lpf/hpf filter */
-  BFX_TRIP_ROLL,    /* 16 triplet loop roll */
-  BFX_MOBIUS,       /* 17 continuous frequency sweep */
+  BFX_ECHO,      /* 1  filtered echo / dub echo (the ONLY live effect) */
+  BFX_DELAY,     /* 2  dry */
+  BFX_REVERB,    /* 3  dry */
+  BFX_FLANGER,   /* 4  dry */
+  BFX_TRANSIENT, /* 5  dry */
+  BFX_PITCH,     /* 6  dry */
+  BFX_SPIRAL,    /* 7  dry */
+  BFX_ROLL,      /* 8  dry */
+  BFX_BACKSPIN,  /* 9  dry */
+  BFX_REVROLL,   /* 10 dry */
+  /* 14 native XDJ-AZ UI types (kept so the 1:1 name mapping survives). */
+  BFX_PING_PONG,    /* 11 dry */
+  BFX_HELIX,        /* 12 dry */
+  BFX_PHASER,       /* 13 dry */
+  BFX_FILTER,       /* 14 dry */
+  BFX_TRIP_FILTER,  /* 15 dry */
+  BFX_TRIP_ROLL,    /* 16 dry */
+  BFX_MOBIUS,       /* 17 dry */
   BFX_FX_COUNT      /* 18 */
 };
 
@@ -61,12 +64,7 @@ struct LabBfxFx {
   float *pool;
   int cap;
   union {
-    cfx_fecho fecho;
-    cfx_space space;
-    cfx_zip zip;
-    cfx_gcomp gcomp;
-    cfx_pitch pitch;
-    cfx_csweep csweep;
+    cfx_fecho fecho; /* the only live Beat-FX core after the DSP strip */
   } fx;
   int kind;      /* K_* last installed, K_NONE */
   unsigned type; /* last accepted BFX_* */

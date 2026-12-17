@@ -25,8 +25,9 @@ __pycache__/
 .idea/
 .vscode/
 
-# Local state
+# Local state & third_party downloads
 local/
 local.*
 scratch/
+third_party/
 tests/

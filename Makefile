@@ -70,17 +70,10 @@ TOUCH_SRCS    := $(SRC_DIR)/shims/touch_shim.c \
 $(OUT_DIR)/libtouch_shim.so: $(TOUCH_SRCS)
 	$(CC) $(CFLAGS) $(INC_FLAGS) $^ -o $@ $(LDFLAGS) -lm -lX11
 
-# DSP source layout: cfx/ (Color FX bank + RRMODS cores), bfx/ (Beat FX engine
-# + effect registry), and the shared pipeline core (eq/mix/graph/headphones).
+# DSP source layout: cfx/ (Color FX bank), bfx/ (Beat FX registry),
+# and the shared pipeline core (eq/mix/graph/headphones).
 DSP_SRCS      := $(SRC_DIR)/dsp/cfx/cfx_bank.c \
                  $(SRC_DIR)/dsp/bfx/bfx_fx.c \
-                 $(SRC_DIR)/dsp/bfx/bfx_extra.c \
-                 $(SRC_DIR)/dsp/bfx/bfx_engine.c \
-                 $(SRC_DIR)/dsp/bfx/bfx_echo.c \
-                 $(SRC_DIR)/dsp/bfx/bfx_manager.c \
-                 $(SRC_DIR)/dsp/bfx/bfx_grid.c \
-                 $(SRC_DIR)/dsp/bfx/bfx_quantize.c \
-                 $(SRC_DIR)/dsp/bfx/bfx_control.c \
                  $(SRC_DIR)/dsp/lab_common.c \
                  $(SRC_DIR)/dsp/eq_channel.c \
                  $(SRC_DIR)/dsp/eq_channel_tables.c \

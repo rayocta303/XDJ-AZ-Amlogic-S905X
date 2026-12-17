@@ -24,15 +24,6 @@ static void routes(const LabMix *m, float *v) {
   v[13] = m->headphones_gain;
   v[14] = m->cue_master_mix;
 }
-int lab_dsp_graph_attach_beat(LabDspGraph *g, LabBeatFx *b) {
-  if (!ready(g) || !b)
-    return -1;
-  g->beat = b;
-  routes(&g->mix_target, g->route_current);
-  memcpy(g->route_target, g->route_current, sizeof g->route_target);
-  g->route_remaining = 0;
-  return 1;
-}
 int lab_dsp_graph_attach_eq(LabDspGraph *g, const LabEqTables *t) {
   if (!ready(g) || g->eq_tables || !t)
     return -1;
@@ -187,7 +178,7 @@ int lab_dsp_graph_process(LabDspGraph *g, const float *in, float *out,
       g->processed[i * 10 + c * 2 + 1] = block[i].r;
     }
   }
-  int buses = g->beat != NULL || any_post;
+  int buses = any_post;
 #ifdef LAB_HEADPHONE_DSP
   buses = buses || g->headphones != NULL;
 #endif
@@ -199,8 +190,6 @@ int lab_dsp_graph_process(LabDspGraph *g, const float *in, float *out,
    * output, so later removal of the postfader effect cannot revive an old ramp.
    */
   lab_mix_ramped(&g->mix, g->processed, out, 64);
-  if (g->beat)
-    beat_manager_begin_round(&g->beat->manager);
   for (unsigned c = 0; c < 4; c++) {
     Stereo *block = g->channel_input[c];
     for (unsigned i = 0; i < 64; i++) {
@@ -211,15 +200,11 @@ int lab_dsp_graph_process(LabDspGraph *g, const float *in, float *out,
     }
     if (post[c])
       cfx(g, c, block);
-    if (g->beat)
-      lab_beat_fx_offer(g->beat, c, block);
     for (unsigned i = 0; i < 64; i++) {
       g->master_bus[i].l += block[i].l * coefficients[i][c + 4];
       g->master_bus[i].r += block[i].r * coefficients[i][c + 4];
     }
   }
-  if (g->beat)
-    lab_beat_fx_offer(g->beat, 4, g->master_bus);
   for (unsigned i = 0; i < 64; i++) {
     g->master_bus[i].l *= coefficients[i][8];
     g->master_bus[i].r *= coefficients[i][8];
@@ -253,7 +238,6 @@ int lab_dsp_graph_process(LabDspGraph *g, const float *in, float *out,
 int lab_dsp_graph_reset(LabDspGraph *g) {
   if (!ready(g))
     return -1;
-  LabBeatFx *beat = g->beat;
   const LabEqTables *tables = g->eq_tables;
   LabEqControl eq_controls[4];
   unsigned eq_valid[4];
@@ -284,10 +268,6 @@ int lab_dsp_graph_reset(LabDspGraph *g) {
     lab_dsp_graph_attach_headphones(g, hp, scale);
   }
 #endif
-  if (beat) {
-    lab_beat_fx_reset(beat);
-    lab_dsp_graph_attach_beat(g, beat);
-  }
   for (unsigned c = 0; c < 4; c++)
     lab_dsp_graph_set_cfx(g, c, controls[c].type, controls[c].color,
                           controls[c].parameter);

@@ -3,15 +3,12 @@
 #include "mix_deck.h"
 #include "cfx_bank.h"
 #include <stdint.h>
-#include "bfx_engine.h"
 #include "eq_channel.h"
 #ifdef LAB_HEADPHONE_DSP
 #include "headphone_dsp.h"
 #endif
 
-/* Per-channel delay-line pool for the RRMODS Color FX cores (Space/Pitch/Jet/
- * FilterEcho/Zip). 64K floats covers every effect at 44.1 kHz; a too-small
- * pool leaves that effect exact-bypass (safe, checked in cfx_dsp.h). */
+/* Per-channel delay-line pool for Color FX cores. 64K floats. */
 #define CFX_BANK_POOL_CAP 65536
 
 typedef struct { unsigned type; float color, parameter; } LabCfxControl;
@@ -30,7 +27,6 @@ typedef struct LabDspGraph {
   LabHeadphoneDsp *headphones;
   float headphone_output_scale; /* explicit host/device calibration */
 #endif
-  LabBeatFx *beat; /* caller owns allocation and lifetime */
   float route_current[15], route_target[15], route_step[15];
   size_t route_remaining;
   Stereo master_bus[64], cue_bus[64];

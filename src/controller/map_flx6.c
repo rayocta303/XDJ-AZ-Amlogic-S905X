@@ -193,7 +193,7 @@ static struct flx6_hires_ctrl flx6_xfader_state = { 0, 0x2000 };
 
 /* Sound Color FX slots (assigned to SHIFT + HEADPHONE CUE 1-4) */
 static int flx6_cfx_slots[4] = {
-    K_FILTER,   /* Slot 1: Filter */
+    K_FILTER,   /* Slot 1: LOW PASS FILTER */
     K_DUBECHO,  /* Slot 2: Dub Echo */
     K_NOISE,    /* Slot 3: Noise */
     K_SPACE     /* Slot 4: Space */
@@ -207,16 +207,24 @@ struct flx6_bfx_slot {
     int on;         /* 0=off, 1=on */
 };
 
-/* 6 slots on DDJ-FLX6:
+/* 6 slots on DDJ-FLX6 (1-FX-global radio layout, see flx6_bfx_to_registry):
  * Slots 0..2: FX Rack 1 (ch 4, 0x94), Notes 71..73, CCs 2, 4, 6
- * Slots 3..5: FX Rack 2 (ch 5, 0x95), Notes 71..73, CCs 2, 4, 6 */
+ *             -> Echo / Reverb / Spiral
+ * Slots 3..5: FX Rack 2 (ch 5, 0x95), Notes 71..73, CCs 2, 4, 6
+ *             -> Transient / Roll / Flanger
+ * fx_type holds the rbp-native switch position (the value written to the
+ * MIXER_OFF_FX_SEL register). It flows through bfx_native_map.h (shared with
+ * the glass picker), so the register value is a valid rbp position the panel
+ * labels honestly AND maps to the engine's DJM A9 effect. The six slots hold
+ * the native positions that resolve to the six hardware-representable effects:
+ *   Echo=1, Reverb=5, Spiral=3, Transient=10, Roll=11, Flanger=6. */
 static struct flx6_bfx_slot flx6_slots[6] = {
-    { 0, 0, 64, 0 },  /* FX1-1: Delay,   Deck 1 (Note 71, CC 2) */
-    { 1, 0, 64, 0 },  /* FX1-2: Echo,    Deck 1 (Note 72, CC 4) */
-    { 3, 0, 64, 0 },  /* FX1-3: Spiral,  Deck 1 (Note 73, CC 6) */
-    { 4, 1, 64, 0 },  /* FX2-1: Reverb,  Deck 2 (Note 71, CC 2) */
-    { 6, 1, 64, 0 },  /* FX2-2: Flanger, Deck 2 (Note 72, CC 4) */
-    { 9, 1, 64, 0 },  /* FX2-3: Roll,    Deck 2 (Note 73, CC 6) */
+    { 1, 0, 64, 0 },  /* FX1-1: Echo      (native 1),  Rack 1 (Note 71, CC 2) */
+    { 5, 0, 64, 0 },  /* FX1-2: Reverb    (native 5),  Rack 1 (Note 72, CC 4) */
+    { 3, 0, 64, 0 },  /* FX1-3: Spiral    (native 3),  Rack 1 (Note 73, CC 6) */
+    { 10, 1, 64, 0 }, /* FX2-1: Transient (native 10), Rack 2 (Note 71, CC 2) */
+    { 11, 1, 64, 0 }, /* FX2-2: Roll      (native 11), Rack 2 (Note 72, CC 4) */
+    { 6, 1, 64, 0 },  /* FX2-3: Flanger   (native 6),  Rack 2 (Note 73, CC 6) */
 };
 static int flx6_active_slot = 0;
 static int bfx_led_blink = 0;
@@ -226,10 +234,14 @@ static int bfx_led_last_sent[6] = { -1, -1, -1, -1, -1, -1 };
 static const char *flx6_cfx_name(int key)
 {
     switch (key) {
-    case K_FILTER:  return "Filter";
-    case K_DUBECHO: return "Dub Echo";
-    case K_NOISE:   return "Noise";
-    case K_SPACE:   return "Space";
+    /* Names use the XDJ-AZ *native* on-screen Color-FX button labels (the 4
+     * physical buttons), not the RRMODS DSP effect names, so they stay in
+     * sync with what the UI / FX list shows. K_CRUSH/K_SWEEP are the off /
+     * bank-switch keys and keep the RRMODS effect name. */
+    case K_FILTER:  return "LOW PASS FILTER";
+    case K_DUBECHO: return "ECHO";
+    case K_NOISE:   return "NOISE";
+    case K_SPACE:   return "REVERB";
     case K_CRUSH:   return "Crush";
     case K_SWEEP:   return "Sweep";
     default:        return "Unknown";
@@ -239,10 +251,14 @@ static const char *flx6_cfx_name(int key)
 static int flx6_cfx_from_name(const char *name)
 {
     if (!name) return K_FILTER;
-    if (!strcasecmp(name, "filter"))  return K_FILTER;
-    if (!strcasecmp(name, "dubecho") || !strcasecmp(name, "dub echo")) return K_DUBECHO;
+    /* XDJ-AZ native on-screen labels first, then the legacy RRMODS effect
+     * names, so /run/xdjaz/flx6_fx.conf keeps working unchanged. */
+    if (!strcasecmp(name, "lowpass") || !strcasecmp(name, "low pass") ||
+        !strcasecmp(name, "low pass filter") || !strcasecmp(name, "filter"))  return K_FILTER;
+    if (!strcasecmp(name, "echo") || !strcasecmp(name, "dubecho") ||
+        !strcasecmp(name, "dub echo")) return K_DUBECHO;
     if (!strcasecmp(name, "noise"))   return K_NOISE;
-    if (!strcasecmp(name, "space"))   return K_SPACE;
+    if (!strcasecmp(name, "reverb") || !strcasecmp(name, "space"))   return K_SPACE;
     if (!strcasecmp(name, "crush"))   return K_CRUSH;
     if (!strcasecmp(name, "sweep"))   return K_SWEEP;
     return K_FILTER;
@@ -650,7 +666,23 @@ static void flx6_update_beat_fraction_led(void)
     int num = rbp_beatfx_numer();
     int den = rbp_beatfx_denom();
     if (num < 0 || den < 0) return;
-    int cc_val = flx6_beat_to_cc100(num, den);
+
+    /* The FLX6 division LEDs are {1/4, 3/4, 1/2, 1, 4, 8, 16, 32} -- there
+     * is no dedicated LED for the non-power-of-two / sub divisions 1/16, 1/8,
+     * 1/3, 2/3. Show those on the LED of the NEAREST coarser division
+     * (1/16,1/8,1/3 -> 1/4; 2/3 -> 3/4) but BLINKING on/off (reusing the
+     * 250 ms BFX blink clock) to signal "between these two". */
+    int blink_led = -1;
+    if (num == 1 && (den == 16 || den == 8 || den == 3))
+        blink_led = 0x01;   /* 1/4 */
+    else if (num == 2 && den == 3)
+        blink_led = 0x04;   /* 3/4 */
+    int cc_val;
+    if (blink_led >= 0)
+        cc_val = bfx_led_blink ? blink_led : 0x00;
+    else
+        cc_val = flx6_beat_to_cc100(num, den);
+
     if (cc_val != last_beat_cc_val) {
         last_beat_cc_val = cc_val;
         midi_cc(CH_FX1, 100, cc_val);
@@ -722,7 +754,7 @@ static void flx6_build(void)
     }
 
     /* ---- Mixer / Browse / Global controls on CH_MIX (ch 6) ---- */
-    /* 4-Channel Sound Color FX (Filter) */
+    /* 4-Channel Sound Color FX (Low Pass Filter) */
     add_abs(CH_MIX, CC_CFX1, K_COLOR, 1);
     add_abs(CH_MIX, CC_CFX2, K_COLOR, 2);
     add_abs(CH_MIX, CC_CFX3, K_COLOR, 3);
@@ -752,10 +784,12 @@ static void flx6_build(void)
     add_note(CH_MIX, N_LOAD2_SHIFT, K_SHORTCUT, CH_GLOBAL);
     add_note(CH_MIX, N_LOAD3_SHIFT, K_SOURCE, CH_GLOBAL);
 
-    /* Merge FX controls */
+    /* Merge FX controls. The Merge FX push (46) toggles Beat-FX engage; the
+     * Merge FX rotary (CC8, 14-bit 8+40) is the BEAT-FX TIME modifier -- it is
+     * handled in the CC dispatch (map_flx6.c flx6_event) as K_TIME, since the
+     * FLX6 has no dedicated Beat-FX time knob. */
     add_note(CH_FX1, N_MERGE_FX_PRESS, K_BFX, CH_GLOBAL);
     add_note(CH_FX2, N_MERGE_FX_PRESS, K_BFX, CH_GLOBAL);
-    add_abs(CH_FX1, CC_MERGE_FX, K_DEPTH, CH_GLOBAL);
 }
 
 /* Startup initialization routine */
@@ -767,13 +801,13 @@ static void flx6_startup(void)
     *(volatile uint32_t *)ADDR_MIXER_ROUTE_PLAYER1 = MIXER_ROUTE_INPUT1;
     klog("[map_flx6] routed Mixer Ch1..4 -> Decks 1..4\n");
 
-    /* Default Sound Color FX to Filter on all channels */
+    /* Default Sound Color FX to Low Pass Filter on all channels */
     for (int d = 1; d <= 4; d++) {
         send_rx_key(K_FILTER, OP_PRESS, d, 0);
         send_rx_key(K_FILTER, OP_RELEASE, d, 0);
         send_rx_key_f(K_COLOR, OP_VALUE, d, 512, 0.5f);
     }
-    klog("[map_flx6] Sound Color FX initialized to Filter on all channels\n");
+    klog("[map_flx6] Sound Color FX initialized to Low Pass Filter on all channels\n");
 
     /* Master level set to unity */
     send_rx_key_f(K_MASTERLVL, OP_VALUE, CH_GLOBAL, 1023, 1.0f);
@@ -1022,6 +1056,9 @@ static void flx6_event(const struct snd_seq_event *ev)
                 int slot = (ch == CH_FX1) ? (note - 71) : (3 + (note - 71));
                 if (slot >= 0 && slot < 6) {
                     flx6_active_slot = slot;
+                    /* 1-FX-global radio: pressing a slot engages that effect
+                     * and turns every other slot off. Re-pressing the
+                     * currently-on slot turns the whole global FX off. */
                     int want_on = !flx6_slots[slot].on;
                     for (int s = 0; s < 6; s++) flx6_slots[s].on = 0;
                     flx6_slots[slot].on = want_on;
@@ -1031,12 +1068,14 @@ static void flx6_event(const struct snd_seq_event *ev)
                     send_rx_key_f(K_DEPTH, OP_VALUE, CH_GLOBAL,
                                   flx6_slots[slot].depth * 8,
                                   (float)flx6_slots[slot].depth / 127.0f);
-                    /* Latch the engage state (val 1 = on, 0 = off). The old
-                     * K_BFX press+release pair netted out to a single toggle,
-                     * so re-pressing a slot could not reliably switch the FX
-                     * on. K_BFXSET publishes an absolute bfx_power to the DSP. */
+                    /* Latch the engage state (val 1 = on, 0 = off). K_BFXSET
+                     * publishes an absolute bfx_power to the DSP; the press+
+                     * release of K_BFX netted out to one toggle and could not
+                     * reliably switch the FX on. */
                     send_rx_key(K_BFXSET, OP_VALUE, CH_GLOBAL, want_on ? 1 : 0);
-                    klog("[map_flx6] FLX6 BFX Button Slot %d -> %s\n", slot + 1, want_on ? "ON" : "OFF");
+                    klog("[map_flx6] FLX6 BFX Slot %d (%s) -> %s\n",
+                         slot + 1, bfx_native_name(flx6_slots[slot].fx_type),
+                         want_on ? "ON" : "OFF");
                 }
             }
             return;
@@ -1170,6 +1209,7 @@ static void flx6_event(const struct snd_seq_event *ev)
 static void flx6_tick(void)
 {
     flx6_switch_deck_tick();
+    flx6_bfx_tick();
     flx6_jog_idle();
     flx6_check_fx_config();
     flx6_sync_crossfader();

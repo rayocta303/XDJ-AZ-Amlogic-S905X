@@ -82,9 +82,15 @@ audio_shim.c  (thread audio)
   core aktif tetap terjaga antar update kontrol.
 - `bfx_beat_ms` (satu beat, ms) → di-derive `bpm = 60000 / bfx_beat_ms` untuk
   core rate-dependent (fecho/zip/gcomp).
-- Posisi native FLX6 yang terpetakan: Delay(0) Echo(1) Spiral(3) Reverb(4)
-  Flanger(6) Roll(9). Backspin/RevRoll (9/10) **host-only** — dituliskan via
-  `bfx_type` dari host, tidak terjangkau tombol FLX6.
+- Posisi native rbp yang terpetakan (tabel bersama `src/controller/bfx_native_map.h`,
+  dipakai tombol slot FLX6 **dan** picker kaca): slot 6 = Echo(native 1),
+  Reverb(5), Spiral(3), Transient(10), Roll(11), Flanger(6) — nilai native ini
+  sama persis dengan posisi `MIXER_OFF_FX_SEL` yang dituliskan, sehingga
+  panel/kaca melabeli dengan nama native yang benar, dan engine memetakan ke
+  registry DJM A9 lewat tabel yang satu itu. 8 baris kaca lainnya (PING PONG,
+  HELIX, PHASER, FILTER, TRIPLET FILTER, PITCH, VINYL BRAKE…) dipetakan ke core
+  terdekat. Backspin/RevRoll (9/10) **host-only** — dituliskan via `bfx_type`
+  dari host, tidak terjangkau tombol FLX6.
 
 > `beat_extra_mode` (SHM) adalah field legacy (ring `bfx_extra` lama); kini
 > ditiadakan fungsinya oleh `bfx_type` (engine mengemudikan ring secara

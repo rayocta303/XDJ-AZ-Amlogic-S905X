@@ -84,7 +84,19 @@ static void type_params(unsigned t, int *kind, float *color, float *param) {
   case BFX_SPIRAL:
     *kind = K_CSWEEP; *color = 0.70f; *param = 0.10f; break;
   case BFX_ROLL:
+  case BFX_TRIP_ROLL:
     *kind = K_FECHO; *color = 0.85f; *param = 0.35f; break;
+  case BFX_PING_PONG:
+    *kind = K_FECHO; *color = 0.60f; *param = 0.50f; break;
+  case BFX_HELIX:
+    *kind = K_PITCH; *color = 0.75f; *param = 0.20f; break;
+  case BFX_PHASER:
+    *kind = K_ZIP; *color = 0.55f; *param = 0.40f; break;
+  case BFX_FILTER:
+  case BFX_TRIP_FILTER:
+    *kind = K_CSWEEP; *color = 0.50f; *param = 0.00f; break;
+  case BFX_MOBIUS:
+    *kind = K_CSWEEP; *color = 0.85f; *param = 0.50f; break;
   case BFX_BACKSPIN:
   case BFX_REVROLL:
   case BFX_OFF:

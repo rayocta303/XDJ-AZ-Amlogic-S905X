@@ -28,7 +28,7 @@
  * constant; the GPL DSP cores (cfx_dsp.h) are untouched. */
 #define BFX_FX_POOL_CAP 384000
 
-/* DJM A9 Beat-FX type list (+ Backspin / Rev Roll extras). */
+/* DJM A9 Beat-FX type list (+ 14 native XDJ-AZ extension types). */
 enum {
   BFX_OFF = 0,
   BFX_ECHO,     /* 1  filtered echo / dub echo */
@@ -41,7 +41,15 @@ enum {
   BFX_ROLL,     /* 8  roll (repeat beat)      */
   BFX_BACKSPIN, /* 9  backspin (extra)         */
   BFX_REVROLL,  /* 10 rev roll (extra)         */
-  BFX_FX_COUNT  /* 11 */
+  /* 14 Native XDJ-AZ Direct Mapping Types */
+  BFX_PING_PONG,    /* 11 ping pong delay */
+  BFX_HELIX,        /* 12 helix swept pitch/reverb */
+  BFX_PHASER,       /* 13 phaser filter */
+  BFX_FILTER,       /* 14 biquad lpf/hpf filter */
+  BFX_TRIP_FILTER,  /* 15 triplet lpf/hpf filter */
+  BFX_TRIP_ROLL,    /* 16 triplet loop roll */
+  BFX_MOBIUS,       /* 17 continuous frequency sweep */
+  BFX_FX_COUNT      /* 18 */
 };
 
 /* One Beat-FX unit. Allocate (and the delay pool) outside the audio thread.

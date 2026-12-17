@@ -56,12 +56,12 @@ static int wants_post(int k) {
 }
 static int wants_pre(int k) { return k == EF_SWEEP || k == EF_GCOMP; }
 
-/* FLX6 COLOR knob (0..1) drives only the filter side of the sweep core.
- * The stock core uses knob < 0.5 as a transient hit-gate (choppy by
- * design); the port wants a pure frequency modifier, so remap the whole
- * knob onto the 0.5..1.0 bandpass half: 0 = neutral passthrough, 1 =
- * full mid band. Wrapper-only change; the GPL core is untouched. */
-static float sweep_color(float c) { return 0.5f + 0.5f * c; }
+/* FLX6 COLOR knob (0..1) / XDJ-AZ native behavior:
+ * Center (0.5) = exact neutral / bypass (off).
+ * Left (< 0.5) = minus / LPF / negative sweep.
+ * Right (> 0.5) = plus / HPF / positive sweep.
+ * We map 0..1 input to 0..1 core color where 0.5 is neutral. */
+static float sweep_color(float c) { return c; }
 
 int cfx_bank_init(CfxBank *b, float fs, float *pool, int cap) {
   if (!b || fs <= 0.f)

@@ -677,9 +677,8 @@ snd_pcm_sframes_t snd_pcm_writei(snd_pcm_t *pcm, const void *buffer,
       lab_dsp_graph_process(g_graph, s_residue_in, s_out4_buf,
                             DSP_BLOCK_FRAMES);
 
-      /* DJM A9 Beat FX (software): applied on the master L/R, driven by the
-       * SHM bfx_type registry + power/depth/beat. In-place, exact passthrough
-       * at BFX_OFF or when the effect is off. */
+      /* DJM A9 Beat FX (software): applied on Master L/R ONLY (indices 0 and 1).
+       * Cue L/R (indices 2 and 3) remain 100% dry (Pre-FX isolator guarantee). */
       if (g_shm) {
         for (size_t f = 0; f < DSP_BLOCK_FRAMES; f++) {
           s_beat_scratch[f].l = s_out4_buf[f * 4 + 0];
@@ -692,6 +691,7 @@ snd_pcm_sframes_t snd_pcm_writei(snd_pcm_t *pcm, const void *buffer,
         for (size_t f = 0; f < DSP_BLOCK_FRAMES; f++) {
           s_out4_buf[f * 4 + 0] = s_beat_scratch[f].l;
           s_out4_buf[f * 4 + 1] = s_beat_scratch[f].r;
+          /* s_out4_buf[f * 4 + 2 and + 3] (Cue L/R) are untouched -> strictly dry */
         }
       }
 

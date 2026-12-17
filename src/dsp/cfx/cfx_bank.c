@@ -56,6 +56,13 @@ static int wants_post(int k) {
 }
 static int wants_pre(int k) { return k == EF_SWEEP || k == EF_GCOMP; }
 
+/* FLX6 COLOR knob (0..1) drives only the filter side of the sweep core.
+ * The stock core uses knob < 0.5 as a transient hit-gate (choppy by
+ * design); the port wants a pure frequency modifier, so remap the whole
+ * knob onto the 0.5..1.0 bandpass half: 0 = neutral passthrough, 1 =
+ * full mid band. Wrapper-only change; the GPL core is untouched. */
+static float sweep_color(float c) { return 0.5f + 0.5f * c; }
+
 int cfx_bank_init(CfxBank *b, float fs, float *pool, int cap) {
   if (!b || fs <= 0.f)
     return -1;
@@ -86,7 +93,7 @@ static void install(CfxBank *b, int k) {
     cfx_crush_init(&b->fx.crush, b->fs, b->color);
     break;
   case EF_SWEEP:
-    cfx_sweep_init(&b->fx.sweep, b->fs, b->color);
+    cfx_sweep_init(&b->fx.sweep, b->fs, sweep_color(b->color));
     break;
   case EF_SPACE:
     cfx_space_init(&b->fx.space, b->fs, b->color, m, cap);
@@ -138,7 +145,7 @@ int cfx_bank_set(CfxBank *b, unsigned type, float color, float parameter) {
     cfx_crush_param(&b->fx.crush, p, 1);
     break;
   case EF_SWEEP:
-    cfx_sweep_set(&b->fx.sweep, color);
+    cfx_sweep_set(&b->fx.sweep, sweep_color(color));
     cfx_sweep_param(&b->fx.sweep, p, 1);
     break;
   case EF_SPACE:

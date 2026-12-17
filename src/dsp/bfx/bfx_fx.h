@@ -22,8 +22,11 @@
 
 /* Delay-pool float count to allocate for one unit (covers the four
  * memory-hungry cores; only one is ever live at a time, so a single
- * buffer of this size serves all of them). */
-#define BFX_FX_POOL_CAP 65536
+ * buffer of this size serves all of them). ~1.5 MB, sized to hold a
+ * multi-beat tail (up to ~4 s stereo @44.1 kHz) so 4-8 beat echoes at
+ * 120 BPM do not silently exact-bypass. This is the wrapper's allocation
+ * constant; the GPL DSP cores (cfx_dsp.h) are untouched. */
+#define BFX_FX_POOL_CAP 384000
 
 /* DJM A9 Beat-FX type list (+ Backspin / Rev Roll extras). */
 enum {

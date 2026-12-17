@@ -15,36 +15,27 @@
  * for no gain.
  */
 #include "fx_zone.h"
+#include "bfx_native_map.h"
 
 /* ---------------------------------------------------------------------------
- * THE FOURTEEN NAMES, IN SWITCH-POSITION ORDER. MEASURED, 2026-10-06.
+ * THE FOURTEEN NAMES, IN SWITCH-POSITION ORDER.
  *
- * This table is not a derivation and the header says so: rbp's own panel was read
- * fourteen times. The FLX4's FX SELECT note (`seqinject2 note 4 99 on/off`, the note
- * map_flx4.c:511 handles) was injected through the shim's own sequencer port from a
- * cold start at position 0, the shim logged each position as it sent it, and the word
- * in rbp's effect-name cell was read off the glass after every step:
+ * The row labels are the rbp-native effect names shared by EVERY surface that
+ * can pick a Beat FX -- the live X11 picker (touch_shim.c), this dormant
+ * framebuffer picker, and the FLX6 slot buttons (map_flx6.c). That vocabulary
+ * lives ONCE, in bfx_native_map.h (bfx_native_name_r), and is the authoritative
+ * rbp order measured against the live panel and docs/EP147_TELEMETRY.md:
  *
- *     pos   0        1     2          3       4       5       6
- *           DELAY    ECHO  PING PONG  SPIRAL  HELIX   REVERB  FLANGER
- *     pos   7        8       9       10     11         12      13
- *           PHASER   FILTER  TRANS   ROLL   SLIP ROLL  PITCH   VINYL BRAKE
+ *     pos  0=DELAY  1=ECHO  2=PING PONG  3=SPIRAL  4=HELIX  5=REVERB
+ *           6=FLANGER  7=PHASER  8=FILTER  9=TRIPLET FILTER
+ *           10=TRANS  11=ROLL  12=TRIPLET ROLL  13=MOBIUS
  *
- * THREE INDEPENDENT ANCHORS AGREE, which is why this is trusted and the earlier
- * composite derivation is not: rbp_abi.h:381's own ABI comment says "0=Delay, 1=Echo";
- * position 11 reads SLIP ROLL, the effect the panel was already showing; and position 5
- * reads REVERB, which is where the old `pos -> type -> icon resource` chain had put
- * position 0. That chain scrambled, and reading rbp's display is the only thing that
- * settled it.
- *
- * IT IS DATA. If the operator finds the order unfamiliar on the glass, the same
- * fourteen rows presented alphabetically is a one-line change here and nothing else --
- * the value SENT is the position, and the position does not move.
+ * Keeping the table in one header stopped the picker modules drifting: the
+ * rows here previously carried the stale "SLIP ROLL / PITCH / VINYL BRAKE"
+ * order. The native name is data; the value SENT to the engine is still the
+ * switch position, which bfx_native_to_registry() maps to the DJM A9 registry
+ * the software applies.
  */
-static const char *const fx_names[FXLIST_ROWS] = {
-    "DELAY", "ECHO", "PING PONG", "SPIRAL", "HELIX", "REVERB", "FLANGER",
-    "PHASER", "FILTER", "TRANS", "ROLL", "SLIP ROLL", "PITCH", "VINYL BRAKE"
-};
 
 /* ---------------------------------------------------------------------------
  * The zone's own state. `was_down` is the edge detector every feeder in this shim
@@ -225,7 +216,10 @@ const char *fxlist_row_label(int row)
 {
     if (row < 1 || row > FXLIST_ROWS)
         return 0;
-    return fx_names[row - 1];
+    /* Row 1..FXLIST_ROWS == native position 0..13; the shared vocabulary in
+     * bfx_native_map.h is the one the live X11 picker and the FLX6 slots also
+     * label from, so all three surfaces read the same rbp-native names. */
+    return bfx_native_name_r(row - 1);
 }
 
 void fxlist_open(unsigned long long now_ms)

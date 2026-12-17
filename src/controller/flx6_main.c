@@ -103,7 +103,7 @@ static void* flx6_cmd_worker(void *arg) {
         ssize_t n = recv(sfd, buf, sizeof(buf) - 1, 0);
         if (n > 0) {
             buf[n] = '\0';
-            int deck = 0, val = 0;
+            int deck = 0, val = 0, pos = -1;
             if (strncmp(buf, "MIDI ", 5) == 0) {
                 unsigned int s = 0, b1_in = 0, b2_in = 0;
                 if (sscanf(buf + 5, "%x %x %x", &s, &b1_in, &b2_in) == 3) {
@@ -123,6 +123,17 @@ static void* flx6_cmd_worker(void *arg) {
                 dispatch_midi_raw((uint8_t)(0x90 | (deck - 1)), 54, 0x00);
             } else if (sscanf(buf, "FADER %d %d", &deck, &val) == 2 && deck >= 1 && deck <= 4) {
                 dispatch_midi_raw((uint8_t)(0xB0 | (deck - 1)), 19, (uint8_t)(val & 0x7F));
+            }
+            /* Glass Beat FX pick (forwarded from the EP147 touch_shim picker).
+             * `pos` is rbp's native switch position (0..13). Route it through
+             * the EXACT same send_rx_key(K_BFXTYPE) the physical FLX6 slot
+             * buttons use, so ctrl_router_set_bfx_type (the single P0 SHM
+             * writer, see flx6_bridge.c K_BFXTYPE handler) publishes the
+             * engine's bfx_type -- a glass pick and a hardware pick of the
+             * same effect land on the identical registry id via the shared
+             * bfx_native_map.h table. No SHM is written on the EP147 side. */
+            else if (sscanf(buf, "BFXFX %d", &pos) == 1 && pos >= 0 && pos <= 13) {
+                send_rx_key(K_BFXTYPE, OP_VALUE, CH_GLOBAL, (long)pos);
             }
         }
     }

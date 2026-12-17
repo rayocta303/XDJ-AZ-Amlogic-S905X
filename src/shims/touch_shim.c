@@ -273,6 +273,28 @@ static const uint8_t s_bfx_presets[] = {1, 3, 5, 6, 7, 8, 9, 10, 12, 14, 16, 17}
 #define NUM_BFX_PRESETS 12
 static int s_cur_preset_idx = 7; /* Default: preset 10 = 1 beat */
 
+/* Forward a glass Beat FX pick to the flx6_controls daemon (UDP 9996), which
+ * routes it through the SAME send_rx_key(K_BFXTYPE) path the physical FLX6
+ * slot buttons use -- so ctrl_router (the single P0 SHM writer) publishes
+ * bfx_type to the software engine. `pos` is rbp's native switch position
+ * (0..13); the daemon maps it via the shared bfx_native_map.h table. This is
+ * what keeps a glass pick in sync with the engine / SHM / FLX6 LEDs; the
+ * in-process subucom_set_bfx_type call still repaints the rbp panel frame. */
+static void send_bfx_daemon(int pos) {
+  int s = socket(AF_INET, SOCK_DGRAM, 0);
+  if (s < 0)
+    return;
+  struct sockaddr_in sin;
+  memset(&sin, 0, sizeof(sin));
+  sin.sin_family = AF_INET;
+  sin.sin_port = htons(9996);
+  inet_pton(AF_INET, "127.0.0.1", &sin.sin_addr);
+  char pkt[32];
+  int len = snprintf(pkt, sizeof(pkt), "BFXFX %d\n", pos);
+  sendto(s, pkt, (size_t)len, 0, (struct sockaddr *)&sin, sizeof(sin));
+  close(s);
+}
+
 static void send_bfx_cmd(uint8_t cmd, uint8_t val) {
   typedef void (*set_type_fn)(int);
   typedef void (*toggle_power_fn)(void);
@@ -642,7 +664,8 @@ static bool bfx_handle_touch(int touched, int lx, int ly) {
           s_last_select_time_ms = now_ms;
           fprintf(stderr, LOG_TAG "Beat FX Selected: [%d] %s (hold=%llu ms, debounce ok)\n",
                   s_cur_fx, s_fx_names[s_cur_fx], hold_duration);
-          send_bfx_cmd(1, (uint8_t)s_cur_fx);
+          send_bfx_cmd(1, (uint8_t)s_cur_fx);   /* repaint the rbp panel frame */
+          send_bfx_daemon(s_cur_fx);            /* forward -> daemon -> ctrl_router bfx_type */
         } else {
           fprintf(stderr, LOG_TAG "Beat FX Selection ignored/debounced (hold=%llu ms, anchor=%d rel=%d)\n",
                   hold_duration, s_anchor_row, release_row);

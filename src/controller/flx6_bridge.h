@@ -77,6 +77,9 @@
 #define K_BFXTYPE       0x448b
 #define K_BFXCH         0x448c
 #define K_BFX           0x448d
+/* Latch the active FX to on (val!=0) or off (val==0); used by the FLX6 slot
+ * engage buttons. Distinct from K_BFX (momentary toggle, Merge-FX push). */
+#define K_BFXSET        0x4493
 #define K_TIME          0x448e
 #define K_DEPTH         0x448f
 #define K_BEATPREV      0x4490
@@ -161,6 +164,8 @@ void az_bridge_set_midi_fd(int fd);
 extern int active_left_deck;
 extern int active_right_deck;
 void flx6_switch_deck(int deck);
+/* Non-blocking deferred deck-select release; call from the 50 Hz tick worker. */
+void flx6_switch_deck_tick(void);
 int flx6_get_active_deck(int side);
 
 #endif /* XDJ_AZ_FLX6_BRIDGE_H */

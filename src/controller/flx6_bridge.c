@@ -72,6 +72,16 @@ static uint8_t g_frame_deck2[SUBUCOM_FRAME_SIZE]; /* Right deck (Decks 2 & 4) */
 static bool g_play_state[4] = {false, false, false, false};
 static bool g_track_loaded[4] = {true, true, true, true};
 static bool s_jog_touched[4] = {false, false, false, false};
+/* Owned Beat-FX engage state. The DSP is gated by this (published to SHM as
+ * bfx_power), not by reading back the local g_frame_mixer copy: that copy is
+ * sent to subucom_emu over UDP and drifts from the emu's own frame (EP147 UI
+ * toggles hit the emu via touch_shim, never the bridge), so the local FX_ON
+ * bit desyncs and the effect "won't turn on". The bridge's intent is the
+ * source of truth. */
+static bool s_bfx_engaged = false;
+
+static void bfx_publish_beat_ms(void);
+static uint16_t s_last_period[4] = {JOG_STOPPED, JOG_STOPPED, JOG_STOPPED, JOG_STOPPED};
 static uint8_t g_browse_ctr = 128;
 
 static int g_xfader_assign[4] = { -1, 1, -1, 1 }; /* Ch1/3 -> A, Ch2/4 -> B */
@@ -213,6 +223,11 @@ void az_bridge_init(void) {
      * SHM handle. flx6_bridge now writes those fields only via ctrl_router
      * (transport telemetry + subucom/MIDI hardware stays here). */
     ctrl_router_attach_shm(g_shm);
+
+    /* Seed the DSP beat-fraction so the BPM-synced Beat-FX cores start with a
+     * sensible beat length instead of the SHM default (which locks ~120 BPM).
+     * Default s_bfx_frac_idx = 3 = 1/2 beat -> 250 ms. */
+    bfx_publish_beat_ms();
 }
 
 /* Mixer Engine setters/getters */
@@ -313,6 +328,13 @@ int me_get_master_cue(void) {
 /* Active deck tracking (Left: 0 or 2, Right: 1 or 3) */
 static int s_active_deck[2] = { 0, 1 };
 
+/* Deferred deck-select pulse (non-blocking): flx6_switch_deck() presses the
+ * ERP select bit immediately and records the time to release it; the 50 Hz
+ * tick worker (flx6_switch_deck_tick) performs the release 25 ms later, so
+ * the MIDI main loop never blocks on a sleep. */
+static int s_pending_switch_off = 0;
+static unsigned long long s_pending_switch_at = 0;
+
 int flx6_get_active_deck(int side) {
     if (side < 0 || side > 1) return 0;
     return s_active_deck[side];
@@ -346,12 +368,26 @@ void flx6_switch_deck(int deck) {
 
     g_frame_erp[offset] |= 0x01;
     send_bus_frame(SUBUCOM_BUS_ERP, g_frame_erp);
-    usleep(25000);
-    g_frame_erp[offset] &= ~0x01;
-    send_bus_frame(SUBUCOM_BUS_ERP, g_frame_erp);
 
-    klog("[flx6_bridge] Switched side %d to DECK %d (ERP byte %d bit 0 pulsed)\n",
+    /* Non-blocking pulse: the 25 ms release is deferred to flx6_switch_deck_tick()
+     * so the MIDI main loop never blocks. */
+    s_pending_switch_off = offset;
+    s_pending_switch_at = shim_now_ms() + 25;
+
+    klog("[flx6_bridge] Switched side %d to DECK %d (ERP byte %d bit 0 pulse, release deferred)\n",
          side + 1, deck + 1, offset);
+}
+
+/* Called from the 50 Hz tick worker: releases a deferred deck-select pulse. */
+void flx6_switch_deck_tick(void) {
+    if (s_pending_switch_at == 0) return;
+    if (shim_now_ms() < s_pending_switch_at) return;
+    s_pending_switch_at = 0;
+    if (s_pending_switch_off >= 8 && s_pending_switch_off <= 17) {
+        g_frame_erp[s_pending_switch_off] &= ~0x01;
+        send_bus_frame(SUBUCOM_BUS_ERP, g_frame_erp);
+    }
+    s_pending_switch_off = 0;
 }
 
 /* Playback and track query functions */
@@ -407,7 +443,33 @@ int rbp_beatfx_denom(void) {
     return 2;
 }
 int rbp_beatfx_on(void) {
-    return (g_frame_mixer[MIXER_OFF_FX_SEL] & MIXER_MASK_FX_ON) ? 1 : 0;
+    return s_bfx_engaged ? 1 : 0;
+}
+
+/* Set the local FX_SEL ON bit absolutely (not a blind XOR) so the local copy
+ * we forward to subucom_emu stays consistent with the owned engage state. */
+static void bfx_set_fx_on_bit(int on) {
+    if (on) g_frame_mixer[MIXER_OFF_FX_SEL] |= MIXER_MASK_FX_ON;
+    else    g_frame_mixer[MIXER_OFF_FX_SEL] &= (uint8_t)~MIXER_MASK_FX_ON;
+    send_bus_frame(SUBUCOM_BUS_MIXER, g_frame_mixer);
+}
+
+/* Base beat length (ms) the beat-fraction scales from. Without a live BPM
+ * source we track a 120 BPM full beat (500 ms) and let the selected fraction
+ * shorten/lengthen it so the BEAT </> buttons audibly change the effect time. */
+#define BFX_BASE_BEAT_MS 500u
+
+/* Publish the currently-selected beat fraction to the DSP engine as the
+ * beat length used by the BPM-synced cores (echo / flanger / roll) and the
+ * spin / rev-roll slice. Called on every BEAT </> step. */
+static void bfx_publish_beat_ms(void) {
+    int num = rbp_beatfx_numer();
+    int den = rbp_beatfx_denom();
+    if (num < 1 || den < 1) num = 1, den = 1;
+    uint32_t beat_ms = (BFX_BASE_BEAT_MS / (uint32_t)den) * (uint32_t)num;
+    if (beat_ms < 16) beat_ms = 16;      /* sanity floor (~3.75s worth of audio) */
+    if (beat_ms > 8000) beat_ms = 8000;   /* cap at the spin/roll max slice */
+    ctrl_router_set_bfx_beat_ms(beat_ms);
 }
 int rbp_beatfx_type(void) {
     return (g_frame_mixer[MIXER_OFF_FX_SEL] >> 4) & 0x0F;
@@ -773,22 +835,44 @@ void send_rx_key_fl(int key, int op, int sch, long val, float fval, long lval) {
         send_bus_frame(SUBUCOM_BUS_ERP, g_frame_erp);
         break;
 
-    case K_JOG_TOUCH:
-        s_jog_touched[deck_idx] = is_press;
+    case K_JOG_TOUCH: {
+        /* Mirror the active-deck remap used by the rotation path (flx6_jog):
+         * ch 0 -> active_left_deck, ch 1 -> active_right_deck. Without this,
+         * after a deck toggle the touch state is tracked on the wrong deck
+         * and "feels detached" while the platter is actually spinning. */
+        int jog_deck = deck_idx;
+        if (jog_deck == 0) jog_deck = active_left_deck;
+        else if (jog_deck == 1) jog_deck = active_right_deck;
+        s_jog_touched[jog_deck] = is_press;
+        /* Press: finger on platter -> forward-touch indicator.
+         * Release: finger off -> plain release. Either way keep the last
+         * platter period (momentum): the platter coasts to a stop via the
+         * idle handler / next rotation event, like a real DJ releasing the
+         * record, rather than snapping to STOPPED here. */
         deck_frame[9] = is_press ? JOG_TOUCH_FWD : JOG_TOUCH_RELEASE;
-        deck_frame[12] = 0xFF;
-        deck_frame[13] = 0xFF;
+        deck_frame[12] = (uint8_t)(s_last_period[jog_deck] & 0xFF);
+        deck_frame[13] = (uint8_t)((s_last_period[jog_deck] >> 8) & 0xFF);
         send_bus_frame(bus_deck, deck_frame);
         break;
+    }
 
     case K_JOG_ROT: {
+        int jog_deck = deck_idx;
+        if (jog_deck == 0) jog_deck = active_left_deck;
+        else if (jog_deck == 1) jog_deck = active_right_deck;
         uint16_t pos = (uint16_t)(lval & 0xFFFF);
         float speed = fabsf(fval);
-        int32_t raw_period = JOG_STOPPED;
+        int32_t raw_period;
         if (speed > 0.001f) {
             raw_period = (int32_t)round(1.8f / (speed * 720.0f) * 1000000.0f);
             if (raw_period < 1) raw_period = 1;
             if (raw_period > 65534) raw_period = 65534;
+            s_last_period[jog_deck] = (uint16_t)raw_period;
+        } else {
+            /* Finger held on the platter (touch bit set) -> keep the last
+             * platter speed ("pinch the record"). No touch and no motion ->
+             * the idle handler stopped the platter: snap to STOPPED. */
+            raw_period = s_jog_touched[jog_deck] ? s_last_period[jog_deck] : JOG_STOPPED;
         }
         uint16_t period = (uint16_t)raw_period;
         deck_frame[10] = (uint8_t)(pos & 0xFF);
@@ -796,7 +880,7 @@ void send_rx_key_fl(int key, int op, int sch, long val, float fval, long lval) {
         deck_frame[12] = (uint8_t)(period & 0xFF);
         deck_frame[13] = (uint8_t)((period >> 8) & 0xFF);
 
-        if (s_jog_touched[deck_idx]) {
+        if (s_jog_touched[jog_deck]) {
             if (speed <= 0.001f) {
                 deck_frame[9] = JOG_TOUCH_FWD;
             } else {
@@ -822,10 +906,21 @@ void send_rx_key_fl(int key, int op, int sch, long val, float fval, long lval) {
     }
 
     case K_BFX:
-        if (is_press) g_frame_mixer[MIXER_OFF_FX_SEL] ^= MIXER_MASK_FX_ON;
-        send_bus_frame(SUBUCOM_BUS_MIXER, g_frame_mixer);
-        /* Beat FX engage gate so the engine applies the selected DJM A9 effect. */
-        ctrl_router_set_bfx_power(rbp_beatfx_on() ? 1 : 0);
+        /* Merge-FX push (momentary): toggle the active FX engage state. The
+         * engage gate is owned here (s_bfx_engaged), not read back from the
+         * local FX_SEL bit, so it publishes a stable power level to the DSP. */
+        if (is_press) s_bfx_engaged = !s_bfx_engaged;
+        bfx_set_fx_on_bit(s_bfx_engaged);
+        ctrl_router_set_bfx_power(s_bfx_engaged ? 1 : 0);
+        break;
+
+    case K_BFXSET:
+        /* Latch the active FX to on/off (val 0/1) — used by the FLX6 slot
+         * engage buttons, which previously sent K_BFX press+release and
+         * cancelled themselves (net off -> the effect would not switch on). */
+        s_bfx_engaged = (val != 0);
+        bfx_set_fx_on_bit(s_bfx_engaged);
+        ctrl_router_set_bfx_power(s_bfx_engaged ? 1 : 0);
         break;
 
     case K_BFXTYPE: {
@@ -878,6 +973,7 @@ void send_rx_key_fl(int key, int op, int sch, long val, float fval, long lval) {
         if (is_press) {
             if (s_bfx_frac_idx > 0) s_bfx_frac_idx--;
             g_frame_mixer[MIXER_OFF_BTN_ROW1] |= MIXER_MASK_FX_BEAT_REV;
+            bfx_publish_beat_ms();
         } else {
             g_frame_mixer[MIXER_OFF_BTN_ROW1] &= ~MIXER_MASK_FX_BEAT_REV;
         }
@@ -888,6 +984,7 @@ void send_rx_key_fl(int key, int op, int sch, long val, float fval, long lval) {
         if (is_press) {
             if (s_bfx_frac_idx < 8) s_bfx_frac_idx++;
             g_frame_mixer[MIXER_OFF_BTN_ROW1] |= MIXER_MASK_FX_BEAT_FWD;
+            bfx_publish_beat_ms();
         } else {
             g_frame_mixer[MIXER_OFF_BTN_ROW1] &= ~MIXER_MASK_FX_BEAT_FWD;
         }

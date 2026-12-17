@@ -20,13 +20,29 @@ static const int mode_keys[PM_MODES] = {
     K_BEATJUMP
 };
 
-/* Button notes corresponding to each mode */
+/* Button notes corresponding to each mode. FLX6 physical button order:
+ * HOT CUE(27), PAD FX1 = Beat Loop(30), BEAT JUMP(32), SAMPLER(34). The AZ
+ * ERP has no sampler pad mode, so the SAMPLER button falls back to Slip Loop
+ * (the AZ's closest loop behavior). */
 static const int mode_notes[PM_MODES] = {
-    N_MODE_HOT,
-    N_MODE_PFX1,
-    N_MODE_JUMP,
-    N_MODE_SMPL
+    N_MODE_HOT,   /* HOTCUE   */
+    N_MODE_PFX1,  /* BEATLOOP */
+    N_MODE_SMPL,  /* SLIPLOOP */
+    N_MODE_JUMP   /* BEATJUMP */
 };
+
+/* Explicit FLX6 button-note -> pad mode (matches the physical button
+ * positions on the panel, see comment above). */
+int padmode_from_button_note(int note)
+{
+    switch (note) {
+    case N_MODE_HOT:  return PM_MODE_HOTCUE;
+    case N_MODE_PFX1: return PM_MODE_BEATLOOP;
+    case N_MODE_JUMP: return PM_MODE_BEATJUMP;
+    case N_MODE_SMPL: return PM_MODE_SLIPLOOP;
+    default:          return -1;
+    }
+}
 
 /* Note base for performance pads 1..8 in each mode */
 static const int mode_bases[PM_MODES] = {
@@ -81,14 +97,6 @@ int padmode_button_note(int mode)
 {
     if (mode < 0 || mode >= PM_MODES) return N_MODE_HOT;
     return mode_notes[mode];
-}
-
-int padmode_from_button_note(int note)
-{
-    for (int i = 0; i < PM_MODES; i++) {
-        if (mode_notes[i] == note) return i;
-    }
-    return -1;
 }
 
 int padmode_next_keycode(int pad_mode)

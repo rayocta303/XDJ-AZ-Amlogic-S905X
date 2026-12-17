@@ -66,6 +66,7 @@ void *led_thread(void *arg)
     int shm_fd = -1;
     xdj_az_shared_t *shm = NULL;
     uint8_t prev_loaded[4] = { 0, 0, 0, 0 };
+    bool prev_loaded_init = false;
 
     memset(led_deck_last, -1, sizeof(led_deck_last));
     memset(led_pad_last, -1, sizeof(led_pad_last));
@@ -88,14 +89,23 @@ void *led_thread(void *arg)
             }
         }
 
-        /* Check for Track Load transitions (ONE-SHOT TRIGGER ONLY!) */
+        /* Check for Track Load transitions (ONE-SHOT TRIGGER ONLY!).
+         * Lazy-init the previous state on the first valid SHM read so a deck
+         * that already has a track loaded at flx6 startup does NOT fire a
+         * spurious load animation (the zero-init would see 0->1 and burst). */
         if (shm && shm->magic == XDJ_AZ_SHM_MAGIC) {
-            for (int d = 0; d < 4; d++) {
-                uint8_t cur_ld = shm->track_loaded[d];
-                if (cur_ld && !prev_loaded[d]) {
-                    led_trigger_load_animation(d);
+            if (!prev_loaded_init) {
+                for (int d = 0; d < 4; d++)
+                    prev_loaded[d] = shm->track_loaded[d];
+                prev_loaded_init = true;
+            } else {
+                for (int d = 0; d < 4; d++) {
+                    uint8_t cur_ld = shm->track_loaded[d];
+                    if (cur_ld && !prev_loaded[d]) {
+                        led_trigger_load_animation(d);
+                    }
+                    prev_loaded[d] = cur_ld;
                 }
-                prev_loaded[d] = cur_ld;
             }
         }
 
@@ -189,12 +199,15 @@ void *led_thread(void *arg)
             led_send_deck(d, 81, &led_deck_last[d][L_CALL_PREV], loaded ? 1 : 0, force);
             led_send_deck(d, 83, &led_deck_last[d][L_CALL_NEXT], loaded ? 1 : 0, force);
 
-            /* 2. Pad Mode Buttons: Exactly ONE lit per deck! */
+            /* 2. Pad Mode Buttons: Exactly ONE lit per deck!
+             * Button mapping (padmode_from_button_note): HOT CUE -> HOTCUE,
+             * PAD FX1(30) -> BEATLOOP, BEAT JUMP(32) -> BEATJUMP,
+             * SAMPLER(34) -> SLIPLOOP (AZ has no sampler pad mode). */
             int cur_mode = padmode_get(d);
             led_send_deck(d, N_MODE_HOT,  &led_deck_last[d][L_MODE0], (cur_mode == PM_MODE_HOTCUE), force);
             led_send_deck(d, N_MODE_PFX1, &led_deck_last[d][L_MODE1], (cur_mode == PM_MODE_BEATLOOP), force);
-            led_send_deck(d, N_MODE_JUMP, &led_deck_last[d][L_MODE2], (cur_mode == PM_MODE_SLIPLOOP), force);
-            led_send_deck(d, N_MODE_SMPL, &led_deck_last[d][L_MODE3], (cur_mode == PM_MODE_BEATJUMP), force);
+            led_send_deck(d, N_MODE_JUMP, &led_deck_last[d][L_MODE2], (cur_mode == PM_MODE_BEATJUMP), force);
+            led_send_deck(d, N_MODE_SMPL, &led_deck_last[d][L_MODE3], (cur_mode == PM_MODE_SLIPLOOP), force);
 
             /* 3. Performance Pads 1..8 LEDs from EP147 ErP MOSI */
             int pch = s_pad_channels[d];

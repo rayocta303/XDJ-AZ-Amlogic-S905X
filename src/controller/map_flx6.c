@@ -526,10 +526,11 @@ static void flx6_jog(int ch, int val)
     if (d == 0) return;
 
     unsigned long long t = shim_now_ms();
+    /* Don't drop the first motion quantum (old guard ate it -> platter felt
+     * sluggish / "not DJ-like"). Start tracking now and coast from here. */
     if (!s->started) {
         s->started = 1;
         s->last_ms = t;
-        return;
     }
     if (jog_rev) d = -d;
     float mult = flx6_get_jog_multiplier();
@@ -546,6 +547,8 @@ static void flx6_jog(int ch, int val)
     if (dt < 0.0005f) dt = 0.0005f;
 
     s->vpos = (unsigned int)(s->vpos + (unsigned int)dp) & 0xFFFFu;
+    /* Speed uses the raw event delta d (already calibrated); dp carries the
+     * extra jog_scale*mult, so it must not feed the speed term. */
     float speed = ((float)d / (float)jog_ppr / dt) * mult;
     if (speed > 8.0f) speed = 8.0f;
     if (speed < -8.0f) speed = -8.0f;
@@ -837,7 +840,12 @@ static void flx6_event(const struct snd_seq_event *ev)
             }
         }
 
-        /* Performance Pads 1..8 (Channels 7..14) */
+        /* Performance Pads 1..8 (Channels 7..14, note 0..7 + shift 16..23).
+         * Every pad press fires the pad bit (K_PAD1..8) *in the current pad
+         * mode*. The old code sent the mode-toggle key in loop/jump modes,
+         * which only rewrote the mode byte and never set the pad bit -> the
+         * pads were inert in those modes. Now we (re)assert the mode byte
+         * then set the pad bit, so all four pad modes actually trigger. */
         if (ch >= CH_PADS1 && ch <= CH_PADS4S) {
             int deck_idx = (ch - CH_PADS1) / 2;
             if (deck_idx == 0 && active_left_deck == 2) deck_idx = 2;
@@ -846,12 +854,20 @@ static void flx6_event(const struct snd_seq_event *ev)
             if (pad_idx >= 0 && pad_idx < 8) {
                 int sch = deck_idx + 1;
                 int cur_mode = padmode_get(deck_idx);
-                int key = K_PAD1 + pad_idx;
-                if (cur_mode == PM_MODE_BEATLOOP) key = K_ALOOP;
-                else if (cur_mode == PM_MODE_SLIPLOOP) key = K_SLIPLOOP;
-                else if (cur_mode == PM_MODE_BEATJUMP) key = K_BEATJUMP;
-
-                send_rx_key(key, on ? OP_PRESS : OP_RELEASE, sch, 0);
+                int mode_key;
+                switch (cur_mode) {
+                case PM_MODE_BEATLOOP:  mode_key = K_ALOOP;     break;
+                case PM_MODE_SLIPLOOP:  mode_key = K_SLIPLOOP;  break;
+                case PM_MODE_BEATJUMP:  mode_key = K_BEATJUMP;  break;
+                case PM_MODE_HOTCUE:
+                default:                mode_key = K_HOTCUE;    break;
+                }
+                if (on) {
+                    /* Latched mode byte: re-assert it so the pad fires in the
+                     * right mode even if the mode button wasn't re-pressed. */
+                    send_rx_key(mode_key, OP_PRESS, sch, 0);
+                }
+                send_rx_key(K_PAD1 + pad_idx, on ? OP_PRESS : OP_RELEASE, sch, 0);
                 return;
             }
         }
@@ -1015,8 +1031,11 @@ static void flx6_event(const struct snd_seq_event *ev)
                     send_rx_key_f(K_DEPTH, OP_VALUE, CH_GLOBAL,
                                   flx6_slots[slot].depth * 8,
                                   (float)flx6_slots[slot].depth / 127.0f);
-                    send_rx_key(K_BFX, OP_PRESS, CH_GLOBAL, 0);
-                    send_rx_key(K_BFX, OP_RELEASE, CH_GLOBAL, 0);
+                    /* Latch the engage state (val 1 = on, 0 = off). The old
+                     * K_BFX press+release pair netted out to a single toggle,
+                     * so re-pressing a slot could not reliably switch the FX
+                     * on. K_BFXSET publishes an absolute bfx_power to the DSP. */
+                    send_rx_key(K_BFXSET, OP_VALUE, CH_GLOBAL, want_on ? 1 : 0);
                     klog("[map_flx6] FLX6 BFX Button Slot %d -> %s\n", slot + 1, want_on ? "ON" : "OFF");
                 }
             }
@@ -1150,6 +1169,7 @@ static void flx6_event(const struct snd_seq_event *ev)
 
 static void flx6_tick(void)
 {
+    flx6_switch_deck_tick();
     flx6_jog_idle();
     flx6_check_fx_config();
     flx6_sync_crossfader();

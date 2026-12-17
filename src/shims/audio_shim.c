@@ -395,6 +395,23 @@ int snd_pcm_open(snd_pcm_t **pcmp, const char *name, snd_pcm_stream_t stream,
       }
     }
 
+    /* The FLX6 DAC can enumerate a few seconds after EP147 starts. Before we
+     * commit to the 'null' fallback, retry the target for ~3 s so a late
+     * hardware enumeration does not leave audio dead until a service restart. */
+    for (int attempt = 0; attempt < 6; attempt++) {
+      err = real_snd_pcm_open(&probe, target, stream, mode);
+      if (err == 0 && probe) {
+        *pcmp = probe;
+        s_is_null_fallback = false;
+        fprintf(stderr,
+                LOG_TAG "snd_pcm_open('%s') -> Retargeted to '%s' on retry %d (Handle=%p)\n",
+                name ? name : "null", target, attempt + 1, probe);
+        return 0;
+      }
+      if (probe) { real_snd_pcm_close(probe); probe = NULL; }
+      usleep(500000); /* 500 ms; control/initialization path, not the audio thread */
+    }
+
     /* Fallback to ALSA 'null' device if hardware DAC is not connected */
     err = real_snd_pcm_open(&probe, "null", stream, mode);
     if (err == 0 && probe) {

@@ -428,6 +428,19 @@ void subucom_toggle_bfx_power(void) {
     notify_channel(chan);
 }
 
+/* --- Non-blocking button-pulse state (shared by step_beat / quantize) ---
+ * A "momentary" hardware button is a 40 ms press->release pulse. The old code
+ * slept 40 ms in the calling thread; when EP147's UI thread invoked these via
+ * the touch_shim dlsym hooks it held the channel lock across that sleep and
+ * blocked the server worker's UDP frame applies -> audible audio jitter. We
+ * press now and record a release deadline; subucom_process_pending_pulses()
+ * (run on the server worker each tick) performs the release. Callers never
+ * block. */
+static pthread_mutex_t s_pulse_lock = PTHREAD_MUTEX_INITIALIZER;
+static volatile uint64_t s_beat_pulse_at = 0;
+static volatile uint8_t  s_beat_pulse_mask = 0;
+static volatile uint64_t s_quant_pulse_at = 0;
+
 void subucom_toggle_bfx_quantize(void) {
     virt_spi_chan_t *chan = &g_channels[SUBUCOM_BUS_MIXER];
     pthread_mutex_lock(&chan->lock);
@@ -438,14 +451,12 @@ void subucom_toggle_bfx_quantize(void) {
     pthread_mutex_unlock(&chan->lock);
     notify_channel(chan);
 
-    usleep(40000);
-
-    pthread_mutex_lock(&chan->lock);
-    chan->frame[MIXER_OFF_BTN_ROW5] &= ~MIXER_MASK_FX_QUANTIZE;
-    chan->frame[MIXER_OFF_LATCH] = MIXER_LATCH_IDLE;
-    subucom_restamp_crc(chan->frame, SUBUCOM_BUS_MIXER);
-    pthread_mutex_unlock(&chan->lock);
-    notify_channel(chan);
+    /* Non-blocking 40 ms pulse: record the release deadline; the server worker
+     * (subucom_process_pending_pulses) releases the quantize bit. Callers that
+     * invoke this from EP147's UI thread never block. */
+    pthread_mutex_lock(&s_pulse_lock);
+    s_quant_pulse_at = get_now_ms() + 40;
+    pthread_mutex_unlock(&s_pulse_lock);
 }
 
 void subucom_set_bfx_fraction(int preset) {
@@ -608,25 +619,56 @@ int subucom_get_bfx_power(void) {
 
 void subucom_step_beat(int dir) {
     virt_spi_chan_t *chan = &g_channels[SUBUCOM_BUS_MIXER];
+    uint8_t mask = (dir > 0) ? MIXER_MASK_FX_BEAT_FWD : MIXER_MASK_FX_BEAT_REV;
     pthread_mutex_lock(&chan->lock);
-    if (dir > 0) {
-        chan->frame[MIXER_OFF_BTN_ROW1] |= MIXER_MASK_FX_BEAT_FWD;
-    } else {
-        chan->frame[MIXER_OFF_BTN_ROW1] |= MIXER_MASK_FX_BEAT_REV;
-    }
+    chan->frame[MIXER_OFF_BTN_ROW1] |= mask;
     chan->frame[MIXER_OFF_LATCH] = MIXER_LATCH_PRESSED;
     subucom_restamp_crc(chan->frame, SUBUCOM_BUS_MIXER);
     pthread_mutex_unlock(&chan->lock);
     notify_channel(chan);
 
-    usleep(40000); /* 40ms pulse */
+    pthread_mutex_lock(&s_pulse_lock);
+    s_beat_pulse_mask = mask;
+    s_beat_pulse_at = get_now_ms() + 40;
+    pthread_mutex_unlock(&s_pulse_lock);
+}
 
-    pthread_mutex_lock(&chan->lock);
-    chan->frame[MIXER_OFF_BTN_ROW1] &= ~(MIXER_MASK_FX_BEAT_FWD | MIXER_MASK_FX_BEAT_REV);
-    chan->frame[MIXER_OFF_LATCH] = MIXER_LATCH_IDLE;
-    subucom_restamp_crc(chan->frame, SUBUCOM_BUS_MIXER);
-    pthread_mutex_unlock(&chan->lock);
-    notify_channel(chan);
+/* Server worker: release any deferred 40 ms button pulse whose deadline has
+ * passed. Keeps BEAT </> and quantize presses non-blocking for all callers. */
+static void subucom_process_pending_pulses(void) {
+    virt_spi_chan_t *chan = &g_channels[SUBUCOM_BUS_MIXER];
+    uint64_t now = get_now_ms();
+
+    /* BEAT </> pulse */
+    pthread_mutex_lock(&s_pulse_lock);
+    uint64_t beat_at = s_beat_pulse_at;
+    uint8_t  beat_mask = s_beat_pulse_mask;
+    if (beat_at && now >= beat_at) {
+        s_beat_pulse_at = 0;
+        s_beat_pulse_mask = 0;
+    }
+    uint64_t quant_at = s_quant_pulse_at;
+    if (quant_at && now >= quant_at) {
+        s_quant_pulse_at = 0;
+    }
+    pthread_mutex_unlock(&s_pulse_lock);
+
+    if (beat_at && now >= beat_at) {
+        pthread_mutex_lock(&chan->lock);
+        chan->frame[MIXER_OFF_BTN_ROW1] &= ~beat_mask;
+        chan->frame[MIXER_OFF_LATCH] = MIXER_LATCH_IDLE;
+        subucom_restamp_crc(chan->frame, SUBUCOM_BUS_MIXER);
+        pthread_mutex_unlock(&chan->lock);
+        notify_channel(chan);
+    }
+    if (quant_at && now >= quant_at) {
+        pthread_mutex_lock(&chan->lock);
+        chan->frame[MIXER_OFF_BTN_ROW5] &= ~MIXER_MASK_FX_QUANTIZE;
+        chan->frame[MIXER_OFF_LATCH] = MIXER_LATCH_IDLE;
+        subucom_restamp_crc(chan->frame, SUBUCOM_BUS_MIXER);
+        pthread_mutex_unlock(&chan->lock);
+        notify_channel(chan);
+    }
 }
 
 /* Translates high-level subucom_deck_packet_t into low-level 152B hardware frames */
@@ -831,6 +873,7 @@ static void* subucom_server_worker(void *arg) {
 
     while (g_running) {
         subucom_poll_ep147_playheads();
+        subucom_process_pending_pulses();
 
         /* Accept incoming UNIX socket connection */
         if (unix_fd >= 0 && client_fd < 0) {

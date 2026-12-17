@@ -78,6 +78,22 @@ typedef struct {
     uint8_t  is_sync[4];            /* 1 if Beat Sync enabled */
     uint8_t  is_master[4];          /* 1 if Master Deck */
     uint8_t  is_looping[4];         /* 1 if Loop active / loop adjust */
+
+    /* Beat FX telemetry (1 FX global, radio all). u16 block first, then u8,
+     * so 16-bit fields stay aligned on aarch64. Written on the control path
+     * (flx6_controls / subucom_emu) unless noted; bfx_delta is written by
+     * the audio thread. */
+    uint16_t bfx_bpm;               /* Live panel FX-AUTO BPM x10; 0 = invalid
+                                     * (fallback 120 BPM basis). Read from
+                                     * mosi_buf[2] bytes 88..89 LE. */
+    uint16_t bfx_delta;             /* RMS pre/post Beat FX engine, 0..32767.
+                                     * Non-zero = effect actually processing. */
+    uint8_t  bfx_channel;           /* 0..3 = CH1..4 strip insert, 4 = MASTER */
+    uint8_t  bfx_quantize_on;       /* Quantize latch (on = FX engages at beat
+                                     * grid via bfx_pending_on) */
+    uint8_t  bfx_pending_on;        /* FX engage queued, waiting for beat grid */
+    uint8_t  bfx_beat_idx;          /* 0..8 into the beat-fraction table */
+    uint8_t  bfx_active_rack;       /* 0/1 = FLX6 FX Unit 1/2 (last touched) */
 } xdj_az_shared_t;
 #pragma pack(pop)
 

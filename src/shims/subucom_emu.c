@@ -329,21 +329,56 @@ static bool is_target_process(void) {
     return false;
 }
 
+/* FX-panel display bytes on the MIXER bus: quantize latch (84), effect-name
+ * echo + X-PAD slot (85), beat-division preset (86), X-PAD modulation (87),
+ * and the display TIME/parameter (90..91) plus the FX_SEL high nibble
+ * (effect type). They are owned by the display API (case-5 BFX commands and
+ * the in-process glass picker). The FLX6 daemon's g_frame_mixer copy of these
+ * bytes is stale -- it only writes control bytes -- so a full-frame overlay
+ * must NOT clobber them: every hardware key press (each a full-frame send)
+ * would reset the panel's name/division/time right after bfx_fwd_emu()
+ * refreshed them. Control bytes (latch rows, FX_ON bit, depth, xpad pos)
+ * still flow through the overlay. */
+static void mixer_frame_copy(virt_spi_chan_t *chan, const uint8_t *src) {
+    int preserve_fx = (chan - &g_channels[0] == SUBUCOM_BUS_MIXER);
+    uint8_t saved[8];
+    if (preserve_fx) {
+        saved[0] = chan->frame[84];
+        saved[1] = chan->frame[85];
+        saved[2] = chan->frame[86];
+        saved[3] = chan->frame[87];
+        saved[4] = chan->frame[90];
+        saved[5] = chan->frame[91];
+        saved[6] = chan->frame[MIXER_OFF_FX_SEL] & 0xF0; /* type nibble */
+    }
+    memcpy(chan->frame, src, SUBUCOM_FRAME_SIZE);
+    if (preserve_fx) {
+        chan->frame[84] = saved[0];
+        chan->frame[85] = saved[1];
+        chan->frame[86] = saved[2];
+        chan->frame[87] = saved[3];
+        chan->frame[90] = saved[4];
+        chan->frame[91] = saved[5];
+        chan->frame[MIXER_OFF_FX_SEL] =
+            (uint8_t)((chan->frame[MIXER_OFF_FX_SEL] & 0x0F) | saved[6]);
+    }
+}
+
 /* Apply overlay bytes to a channel frame and re-stamp CRC-16/X-25 */
 static void apply_bus_overlay(int bus_idx, const uint8_t *payload, size_t len) {
     if (bus_idx < 0 || bus_idx >= SUBUCOM_BUS_COUNT || !payload) return;
     virt_spi_chan_t *chan = &g_channels[bus_idx];
-    
+
     pthread_mutex_lock(&chan->lock);
     size_t cp = (len > SUBUCOM_FRAME_SIZE) ? SUBUCOM_FRAME_SIZE : len;
     memcpy(chan->overlay, payload, cp);
     chan->has_overlay = true;
-    
+
     /* Copy over active frame and re-stamp CRC */
-    memcpy(chan->frame, chan->overlay, SUBUCOM_FRAME_SIZE);
+    mixer_frame_copy(chan, chan->overlay);
     subucom_restamp_crc(chan->frame, bus_idx);
     pthread_mutex_unlock(&chan->lock);
-    
+
     notify_channel(chan);
 }
 
@@ -355,10 +390,12 @@ static void clear_bus_overlay(int bus_idx) {
     virt_spi_chan_t *chan = &g_channels[bus_idx];
     pthread_mutex_lock(&chan->lock);
     chan->has_overlay = false;
-    memcpy(chan->frame, az_bus_idle_frame[bus_idx], SUBUCOM_FRAME_SIZE);
+    /* Idle reset must also preserve the FX-panel display bytes (see
+     * mixer_frame_copy): the overlay clear is only about control state. */
+    mixer_frame_copy(chan, az_bus_idle_frame[bus_idx]);
     subucom_restamp_crc(chan->frame, bus_idx);
     pthread_mutex_unlock(&chan->lock);
-    
+
     notify_channel(chan);
 }
 
@@ -368,6 +405,12 @@ static void clear_bus_overlay(int bus_idx) {
  */
 void subucom_set_bfx_type(int type) {
     if (type < 0 || type > 15) return;
+    /* The glass picker (touch_shim X11 + the framebuffer fx_zone/fx_paint
+     * picker) sends rbp's native switch position. This writes rbp's own MIXER
+     * frame so the panel reflects the pick; the CPU engine's bfx_type is owned
+     * by ctrl_router (flx6_controls daemon) and is not written here -- the
+     * glass pick is forwarded to the daemon so ctrl_router stays the single
+     * P0 writer. See bfx_native_map.h for the shared native->registry table. */
     virt_spi_chan_t *chan = &g_channels[SUBUCOM_BUS_MIXER];
     pthread_mutex_lock(&chan->lock);
     uint8_t nibble = ((uint8_t)type & 0x0F) << 4;
@@ -448,8 +491,15 @@ void subucom_toggle_bfx_quantize(void) {
     chan->frame[MIXER_OFF_BTN_ROW5] |= MIXER_MASK_FX_QUANTIZE;
     chan->frame[MIXER_OFF_LATCH] = MIXER_LATCH_PRESSED;
     subucom_restamp_crc(chan->frame, SUBUCOM_BUS_MIXER);
+    /* Latch the persistent quantize state (bit 0x40 of frame[84]) so the
+     * FLX6 control path (flx6_bridge bfx_engage_request) can gate FX engage
+     * on the next beat grid via bfx_pending_on. Read under the channel lock;
+     * the SHM write itself is a plain control-path store. */
+    uint8_t quant_on = (chan->frame[84] & 0x40) ? 1 : 0;
     pthread_mutex_unlock(&chan->lock);
     notify_channel(chan);
+    if (g_shm)
+        g_shm->bfx_quantize_on = quant_on;
 
     /* Non-blocking 40 ms pulse: record the release deadline; the server worker
      * (subucom_process_pending_pulses) releases the quantize bit. Callers that
@@ -671,6 +721,26 @@ static void subucom_process_pending_pulses(void) {
     }
 }
 
+/* 1.5 FX Tap/Auto — live panel BPM reader.
+ * EP147 writes the FX-AUTO panel BPM (value = BPM*10, e.g. 120.0 -> 1200) to
+ * mixer MOSI frame bytes 88..89 (u16 LE) = mosi_buf[2]. The server-worker
+ * poll publishes it to g_shm->bfx_bpm (BPM*10; 0 = invalid, callers fall back
+ * to the 120 BPM basis). Valid = non-zero and 40..250 BPM (400..2500 x10).
+ * Runs on the control path (server worker tick), not the audio thread. */
+static void subucom_publish_bfx_bpm(void) {
+    if (!g_shm) return;
+    if (g_shm->mosi_size[SUBUCOM_BUS_MIXER] < 90) {
+        g_shm->bfx_bpm = 0;
+        return;
+    }
+    const uint8_t *m = g_shm->mosi_buf[SUBUCOM_BUS_MIXER];
+    uint16_t bpm_x10 = (uint16_t)(m[88] | ((uint16_t)m[89] << 8));
+    if (bpm_x10 < 400 || bpm_x10 > 2500)
+        g_shm->bfx_bpm = 0;   /* out of 40..250 BPM range -> invalid fallback */
+    else
+        g_shm->bfx_bpm = bpm_x10;
+}
+
 /* Translates high-level subucom_deck_packet_t into low-level 152B hardware frames */
 static void translate_deck_packet(const subucom_deck_packet_t *pkt) {
     if (!pkt) return;
@@ -874,6 +944,7 @@ static void* subucom_server_worker(void *arg) {
     while (g_running) {
         subucom_poll_ep147_playheads();
         subucom_process_pending_pulses();
+        subucom_publish_bfx_bpm();
 
         /* Accept incoming UNIX socket connection */
         if (unix_fd >= 0 && client_fd < 0) {

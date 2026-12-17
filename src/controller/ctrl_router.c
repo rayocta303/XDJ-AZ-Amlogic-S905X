@@ -146,3 +146,47 @@ void ctrl_router_set_bfx_beat_ms(uint32_t beat_ms) {
     s_shm->bfx_beat_ms = beat_ms;
     commit();
 }
+
+void ctrl_router_set_bfx_channel(int ch) {
+    if (!s_shm)
+        return;
+    s_shm->bfx_channel = (ch < 0) ? 4 : (ch > 4 ? 4 : (uint8_t)ch);
+    commit();
+}
+
+void ctrl_router_set_bfx_active_rack(int rack) {
+    if (!s_shm)
+        return;
+    s_shm->bfx_active_rack = (rack == 1) ? 1 : 0;
+    commit();
+}
+
+void ctrl_router_set_bfx_beat_idx(int idx) {
+    if (!s_shm)
+        return;
+    if (idx < 0) idx = 0;
+    if (idx > 11) idx = 11;
+    s_shm->bfx_beat_idx = (uint8_t)idx;
+    commit();
+}
+
+void ctrl_router_set_bfx_bpm(uint16_t bpm_x10) {
+    if (!s_shm)
+        return;
+    s_shm->bfx_bpm = bpm_x10;
+    commit();
+}
+
+void ctrl_router_set_bfx_quantize(int on) {
+    if (!s_shm)
+        return;
+    s_shm->bfx_quantize_on = on ? 1 : 0;
+    commit();
+}
+
+void ctrl_router_set_bfx_pending(int on) {
+    if (!s_shm)
+        return;
+    s_shm->bfx_pending_on = on ? 1 : 0;
+    commit();
+}

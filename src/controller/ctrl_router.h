@@ -43,5 +43,19 @@ void ctrl_router_set_bfx_type(unsigned type);                /* BFX_* registry *
 void ctrl_router_set_bfx_power(int on);                      /* 0/1 engage gate */
 void ctrl_router_set_bfx_depth(float depth);                  /* 0 dry .. 1 wet */
 void ctrl_router_set_bfx_beat_ms(uint32_t beat_ms);          /* echo/roll/spin time */
+/* Channel insert the global FX routes into: 0..3 = CH1..4 strip, >=4 (or 4)
+ * = MASTER. Stored in SHM for Phase-2 routing; the LED/CH-SELECT row is
+ * driven separately over the MOSI frame. */
+void ctrl_router_set_bfx_channel(int ch);                     /* 0..3 strip, 4 master */
+/* Which FLX6 FX Unit (rack) last engaged the global FX: 0 or 1. */
+void ctrl_router_set_bfx_active_rack(int rack);               /* 0/1 */
+/* Selected beat-fraction index (0..8 into the 1/16..16 table). */
+void ctrl_router_set_bfx_beat_idx(int idx);                   /* 0..11, glass 12-preset ladder */
+/* Live panel FX-AUTO BPM (x10); 0 = invalid -> engine falls back to 120. */
+void ctrl_router_set_bfx_bpm(uint16_t bpm_x10);
+/* Quantize latch (on = FX engages at the next beat grid). */
+void ctrl_router_set_bfx_quantize(int on);                    /* 0/1 */
+/* FX engage queued, waiting for the beat grid (cleared by the audio thread). */
+void ctrl_router_set_bfx_pending(int on);                     /* 0/1 */
 
 #endif /* CTRL_ROUTER_H */

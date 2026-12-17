@@ -29,6 +29,7 @@
 #include "rbp_led.h"
 #include "xdj_az_abi64.h"
 #include "xdj_az_shm.h"
+#include "bfx_native_map.h"
 
 #define UDP_TARGET_IP      "127.0.0.1"
 #define UDP_TARGET_PORT    9999
@@ -41,16 +42,35 @@ enum { BFX_OFF = 0, BFX_ECHO = 1, BFX_DELAY = 2, BFX_REVERB = 3, BFX_FLANGER = 4
        BFX_TRANSIENT = 5, BFX_PITCH = 6, BFX_SPIRAL = 7, BFX_ROLL = 8, BFX_BACKSPIN = 9,
        BFX_REVROLL = 10 };
 
+/* 1-FX-global radio layout (6 slots across the two FLX6 racks; RRMODS cores
+ * all exist, no new effect type):
+ *   Rack 1 (FX Unit 1): Echo / Reverb / Spiral
+ *   Rack 2 (FX Unit 2): Transient / Roll / Flanger
+ *
+ * The slot fx_type is the rbp-native switch position (the value written to the
+ * MIXER_OFF_FX_SEL register), so it flows through the SAME mapping as the
+ * glass picker (bfx_native_map.h). A glass "Echo" and the FLX6 "Echo" button
+ * therefore select the identical engine effect instead of two drifting tables.
+ * The 6 chosen slots hold the native positions that map to the six
+ * hardware-representable effects:
+ *   R1: Echo(1) / Reverb(5) / Spiral(3)
+ *   R2: Transient(10) / Roll(11) / Flanger(6) */
 int flx6_bfx_to_registry(int native_pos) {
-    switch (native_pos) {
-    case 0: return BFX_DELAY;    /* FX1-1 */
-    case 1: return BFX_ECHO;     /* FX1-2 */
-    case 3: return BFX_SPIRAL;   /* FX1-3 */
-    case 4: return BFX_REVERB;   /* FX2-1 */
-    case 6: return BFX_FLANGER;  /* FX2-2 */
-    case 9: return BFX_ROLL;     /* FX2-3 */
-    default: return BFX_OFF;
-    }
+    return (int)bfx_native_to_registry(native_pos);
+}
+
+/* Human-readable display name for a DJM A9 Beat-FX registry id (derived from
+ * bfx_type, kept out of SHM so the struct stays numeric). Used in logs / the
+ * panel name cell. Delegates to the shared vocabulary in bfx_native_map.h. */
+const char *bfx_registry_name(unsigned type) {
+    return bfx_registry_name_r((int)type);
+}
+
+/* XDJ-AZ *native* name for an rbp-native FX-switch position (0..13) -- the
+ * same word the on-screen glass picker (fx_zone.c) prints, so logs stay in
+ * sync with the UI / FX list. Delegates to bfx_native_map.h. */
+const char *bfx_native_name(int native_pos) {
+    return bfx_native_name_r(native_pos);
 }
 
 static int g_sock_fd = -1;
@@ -79,6 +99,10 @@ static bool s_jog_touched[4] = {false, false, false, false};
  * bit desyncs and the effect "won't turn on". The bridge's intent is the
  * source of truth. */
 static bool s_bfx_engaged = false;
+/* Which FLX6 FX Unit (0=Rack 1 / 1=Rack 2) last touched the global FX.
+ * Published to SHM as bfx_active_rack; last-touched rack owns the display
+ * (name / channel / beat label). */
+static int s_bfx_active_rack = 0;
 
 static void bfx_publish_beat_ms(void);
 static uint16_t s_last_period[4] = {JOG_STOPPED, JOG_STOPPED, JOG_STOPPED, JOG_STOPPED};
@@ -100,6 +124,32 @@ static void send_bus_frame(uint8_t bus_id, const uint8_t *frame) {
     packet[0] = bus_id;
     memcpy(packet + 1, frame, SUBUCOM_FRAME_SIZE);
     sendto(g_sock_fd, packet, sizeof(packet), 0, (struct sockaddr*)&g_udp_addr, sizeof(g_udp_addr));
+}
+
+/* Forward a BFX control to the EP147 process so its on-screen panel
+ * (SPI frame via subucom_set_bfx_*) repaints: the daemon's own
+ * ctrl_router writes are engine/SHM-only; the EP147 UI is driven by the
+ * emu's exported subucom_set_bfx_* API (UDP 9999, [0xBF, cmd, val]).
+ * Commands: 1 = set_bfx_type (native pos 0..13), 8 = set_bfx_fraction
+ * (glass preset value). No SHM is written by these -- ctrl_router stays
+ * the single P0 writer. Idempotent: a glass pick that already repainted
+ * the frame is re-sent with the same value, harmless. */
+static void bfx_fwd_emu(uint8_t cmd, uint8_t val) {
+    if (g_sock_fd < 0)
+        return;
+    uint8_t pkt[3] = { 0xBF, cmd, val };
+    sendto(g_sock_fd, pkt, sizeof(pkt), 0, (struct sockaddr*)&g_udp_addr, sizeof(g_udp_addr));
+}
+
+/* Daemon beat-fraction index (0..8, s_bfx_fractions table) -> glass preset
+ * value (touch_shim s_bfx_presets numbering): 1/16=1, 1/8=3, 1/4=5,
+ * 1/2=7, 3/4=9, 1=10, 2=12, 4=14, 8=16. */
+/* Daemon fraction index (0..11, s_bfx_fractions ladder) -> glass preset
+ * value (touch_shim s_bfx_presets numbering): 1/16=1, 1/8=3, 1/4=5,
+ * 1/3=6, 1/2=7, 2/3=8, 3/4=9, 1=10, 2=12, 4=14, 8=16, 16=17. */
+static uint8_t bfx_frac_to_preset(int idx) {
+    static const uint8_t t[12] = { 1, 3, 5, 6, 7, 8, 9, 10, 12, 14, 16, 17 };
+    return (idx >= 0 && idx < 12) ? t[idx] : 7;
 }
 
 void klog(const char *fmt, ...) {
@@ -228,6 +278,12 @@ void az_bridge_init(void) {
      * sensible beat length instead of the SHM default (which locks ~120 BPM).
      * Default s_bfx_frac_idx = 3 = 1/2 beat -> 250 ms. */
     bfx_publish_beat_ms();
+    /* Repaint the EP147 panel's beat division to the daemon's default so the
+     * hardware and the on-screen panel agree from boot. The engine is the
+     * source of truth, so push the daemon's fraction (default idx 7 =
+     * 1 beat -> glass preset 10) into the emu panel. Best effort: the emu's
+     * 9999 listener may not be up until EP147 starts. */
+    bfx_fwd_emu(8, 10);
 }
 
 /* Mixer Engine setters/getters */
@@ -415,10 +471,18 @@ int rbp_has_arrived_at_end(int deck) {
     return 0;
 }
 
-static const int s_bfx_fractions[9][2] = {
-    {1, 16}, {1, 8}, {1, 4}, {1, 2}, {3, 4}, {1, 1}, {2, 1}, {4, 1}, {8, 1}
+/* Beat-division ladder -- MUST match the on-screen glass panel's 12-preset
+ * ladder (touch_shim s_bfx_presets {1,3,5,6,7,8,9,10,12,14,16,17}, division
+ * 1/16,1/8,1/4,1/3,1/2,2/3,3/4,1,2,4,8,16). The daemon steps THIS ladder so
+ * the physical FLX6 BEAT < / > buttons move the same division the panel
+ * shows. A 9-entry table (no 1/3, 2/3, 16) used to drift from the panel's
+ * ladder, so hardware and screen jumped apart. */
+static const int s_bfx_fractions[12][2] = {
+    {1, 16}, {1, 8}, {1, 4}, {1, 3}, {1, 2}, {2, 3},
+    {3, 4},  {1, 1}, {2, 1}, {4, 1}, {8, 1}, {16, 1}
 };
-static int s_bfx_frac_idx = 3; /* Default: 1/2 beat */
+static int s_bfx_frac_idx = 7; /* Default: 1 beat (glass preset 10), matching the
+                                * app's on-screen boot division. 500 ms @120 BPM. */
 
 /* Active Sound Color FX bank (0..3). The 3 physical Sound Color buttons
  * drive slots 1..3 of the active bank; the 4th button toggles the bank.
@@ -435,11 +499,11 @@ static void cfx_publish(unsigned type) {
 }
 
 int rbp_beatfx_numer(void) {
-    if (s_bfx_frac_idx >= 0 && s_bfx_frac_idx < 9) return s_bfx_fractions[s_bfx_frac_idx][0];
+    if (s_bfx_frac_idx >= 0 && s_bfx_frac_idx < 12) return s_bfx_fractions[s_bfx_frac_idx][0];
     return 1;
 }
 int rbp_beatfx_denom(void) {
-    if (s_bfx_frac_idx >= 0 && s_bfx_frac_idx < 9) return s_bfx_fractions[s_bfx_frac_idx][1];
+    if (s_bfx_frac_idx >= 0 && s_bfx_frac_idx < 12) return s_bfx_fractions[s_bfx_frac_idx][1];
     return 2;
 }
 int rbp_beatfx_on(void) {
@@ -454,22 +518,95 @@ static void bfx_set_fx_on_bit(int on) {
     send_bus_frame(SUBUCOM_BUS_MIXER, g_frame_mixer);
 }
 
-/* Base beat length (ms) the beat-fraction scales from. Without a live BPM
- * source we track a 120 BPM full beat (500 ms) and let the selected fraction
- * shorten/lengthen it so the BEAT </> buttons audibly change the effect time. */
+/* Base full-beat length (ms) used when no live panel BPM is available:
+ * 120 BPM -> 500 ms. The selected fraction then shortens/lengthens it. */
 #define BFX_BASE_BEAT_MS 500u
+
+/* Live-BPM source: the panel FX-AUTO BPM that EP147 publishes to SHM
+ * (bfx_bpm = BPM*10, 0 = invalid). When valid it drives the beat length;
+ * when absent we fall back to the 120 BPM basis above. */
+static uint16_t s_bfx_last_bpm_x10 = 0;
+
+/* Quantize pending-on: with quantize latched, an FX engage is deferred until
+ * the local beat clock reaches the next grid line (one full beat from the
+ * press is a grid-locked approximation). Driven by flx6_bfx_tick(). */
+static bool s_bfx_pending = false;
+static unsigned long long s_bfx_pending_at = 0;
 
 /* Publish the currently-selected beat fraction to the DSP engine as the
  * beat length used by the BPM-synced cores (echo / flanger / roll) and the
- * spin / rev-roll slice. Called on every BEAT </> step. */
+ * spin / rev-roll slice. Called on every BEAT </> step and on panel-BPM
+ * change (flx6_bfx_tick). */
 static void bfx_publish_beat_ms(void) {
     int num = rbp_beatfx_numer();
     int den = rbp_beatfx_denom();
     if (num < 1 || den < 1) num = 1, den = 1;
-    uint32_t beat_ms = (BFX_BASE_BEAT_MS / (uint32_t)den) * (uint32_t)num;
-    if (beat_ms < 16) beat_ms = 16;      /* sanity floor (~3.75s worth of audio) */
+    uint32_t full_ms;
+    if (g_shm && g_shm->bfx_bpm > 0) {
+        /* bfx_bpm = BPM*10 -> full beat = 60000/BPM = 600000/bpm_x10 ms. */
+        full_ms = 600000u / (uint32_t)g_shm->bfx_bpm;
+        if (full_ms < 100) full_ms = 100;   /* 600 BPM sanity floor */
+    } else {
+        full_ms = BFX_BASE_BEAT_MS;         /* 120 BPM fallback */
+    }
+    uint32_t beat_ms = (full_ms / (uint32_t)den) * (uint32_t)num;
+    if (beat_ms < 16) beat_ms = 16;      /* sanity floor */
     if (beat_ms > 8000) beat_ms = 8000;   /* cap at the spin/roll max slice */
     ctrl_router_set_bfx_beat_ms(beat_ms);
+    /* Publish the selected fraction index (0..11, 12-preset ladder) so the
+     * panel / LED can derive the beat label from the SHM id, no strings. */
+    int idx = s_bfx_frac_idx;
+    if (idx < 0) idx = 0;
+    if (idx > 11) idx = 11;
+    ctrl_router_set_bfx_beat_idx(idx);
+}
+
+/* 50 Hz worker: recompute beat_ms when the panel FX-AUTO BPM changes, and
+ * fire a quantize-deferred FX engage on the next local beat grid line. */
+void flx6_bfx_tick(void) {
+    if (!g_shm)
+        return;
+    if (g_shm->bfx_bpm != s_bfx_last_bpm_x10) {
+        s_bfx_last_bpm_x10 = g_shm->bfx_bpm;
+        bfx_publish_beat_ms();
+    }
+    if (s_bfx_pending && shim_now_ms() >= s_bfx_pending_at) {
+        s_bfx_pending = false;
+        s_bfx_engaged = true;
+        bfx_set_fx_on_bit(1);
+        ctrl_router_set_bfx_power(1);
+        ctrl_router_set_bfx_pending(0);
+        klog("[flx6_bridge] BFX quantize engage fired on beat grid\n");
+    }
+}
+
+/* Quantize-aware FX engage. Turning the FX on while quantize is latched
+ * defers the engage to the next local beat grid line (s_bfx_pending, fired
+ * by flx6_bfx_tick); turning off is immediate. Without quantize, both
+ * directions are immediate. The bridge's intent stays the source of truth
+ * (s_bfx_engaged) and the local FX_SEL bit is kept consistent. */
+void bfx_engage_request(int on) {
+    if (!on) {
+        s_bfx_pending = false;
+        ctrl_router_set_bfx_pending(0);
+        s_bfx_engaged = false;
+        bfx_set_fx_on_bit(0);
+        ctrl_router_set_bfx_power(0);
+        return;
+    }
+    bool quantize = (g_shm && g_shm->bfx_quantize_on) ? 1 : 0;
+    if (quantize) {
+        /* Defer: engage on the next grid line (~1 full beat away). */
+        uint32_t beat_ms = g_shm ? g_shm->bfx_beat_ms : BFX_BASE_BEAT_MS;
+        if (beat_ms < 16) beat_ms = BFX_BASE_BEAT_MS;
+        s_bfx_pending = true;
+        s_bfx_pending_at = shim_now_ms() + beat_ms;
+        ctrl_router_set_bfx_pending(1);
+        return;
+    }
+    s_bfx_engaged = true;
+    bfx_set_fx_on_bit(1);
+    ctrl_router_set_bfx_power(1);
 }
 int rbp_beatfx_type(void) {
     return (g_frame_mixer[MIXER_OFF_FX_SEL] >> 4) & 0x0F;
@@ -906,33 +1043,42 @@ void send_rx_key_fl(int key, int op, int sch, long val, float fval, long lval) {
     }
 
     case K_BFX:
-        /* Merge-FX push (momentary): toggle the active FX engage state. The
-         * engage gate is owned here (s_bfx_engaged), not read back from the
-         * local FX_SEL bit, so it publishes a stable power level to the DSP. */
-        if (is_press) s_bfx_engaged = !s_bfx_engaged;
-        bfx_set_fx_on_bit(s_bfx_engaged);
-        ctrl_router_set_bfx_power(s_bfx_engaged ? 1 : 0);
+        /* Merge-FX push (momentary): toggle the active FX engage state. */
+        if (is_press) bfx_engage_request(!s_bfx_engaged);
         break;
 
     case K_BFXSET:
         /* Latch the active FX to on/off (val 0/1) — used by the FLX6 slot
          * engage buttons, which previously sent K_BFX press+release and
          * cancelled themselves (net off -> the effect would not switch on). */
-        s_bfx_engaged = (val != 0);
-        bfx_set_fx_on_bit(s_bfx_engaged);
-        ctrl_router_set_bfx_power(s_bfx_engaged ? 1 : 0);
+        bfx_engage_request(val != 0);
         break;
 
     case K_BFXTYPE: {
         uint8_t type_nibble = ((uint8_t)val & 0x0F) << 4;
         g_frame_mixer[MIXER_OFF_FX_SEL] = (g_frame_mixer[MIXER_OFF_FX_SEL] & 0x0F) | type_nibble;
         send_bus_frame(SUBUCOM_BUS_MIXER, g_frame_mixer);
-        /* Map the FLX6 native FX-switch position to the DJM A9 Beat-FX
-         * registry (bfx_type) the software engine applies on the master bus.
-         * The FLX6 exposes six slots: Delay(0) Echo(1) Spiral(3) Reverb(4)
-         * Flanger(6) Roll(9). Backspin/RevRoll are host-only extras
-         * (bfx_extra), not reachable from the FLX6. */
+        /* Map the rbp-native FX-switch position to the DJM A9 Beat-FX
+         * registry (bfx_type) the software engine applies, via the shared
+         * table (bfx_native_map.h) so it matches the glass picker. Six
+         * slots: Echo(1) Reverb(5) Spiral(3) Transient(10) Roll(11)
+         * Flanger(6); Backspin/RevRoll are host-only extras, unreachable.
+         * 1-FX-global radio: the last-touched slot owns the global effect;
+         * the rack it belongs to becomes bfx_active_rack (0 = native
+         * positions 1/3/5, 1 = 6/10/11) so the panel follows the right rack. */
         ctrl_router_set_bfx_type((unsigned)flx6_bfx_to_registry(val));
+        /* 1-FX-global radio: the rack owning the last-touched slot takes the
+         * display focus (bfx_active_rack). Native positions: R1 = Echo(1)/
+         * Reverb(5)/Spiral(3) < 6, R2 = Transient(10)/Roll(11)/Flanger(6)
+         * >= 6, so val >= 6 cleanly selects rack 2; the other rack's slots
+         * stay dark. */
+        s_bfx_active_rack = (val >= 6) ? 1 : 0;
+        ctrl_router_set_bfx_active_rack(s_bfx_active_rack);
+        /* Repaint the EP147 on-screen Beat FX panel: the emu API takes the
+         * native switch position; the fraction preset follows so the panel
+         * TIME / X-PAD slot also track the daemon's beat step. */
+        bfx_fwd_emu(1, (uint8_t)val);
+        bfx_fwd_emu(8, bfx_frac_to_preset(s_bfx_frac_idx));
         break;
     }
 
@@ -947,6 +1093,10 @@ void send_rx_key_fl(int key, int op, int sch, long val, float fval, long lval) {
         else if (ch_idx == 3) g_frame_mixer[MIXER_OFF_BTN_ROW4] |= MIXER_MASK_FX_CH4;
         else if (ch_idx >= 4) g_frame_mixer[MIXER_OFF_BTN_ROW4] |= MIXER_MASK_FX_CH_MST;
         send_bus_frame(SUBUCOM_BUS_MIXER, g_frame_mixer);
+        /* Publish the channel insert to SHM (0..3 = strip, >=4 = MASTER). The
+         * audio engine still applies master-only until Phase 2 routing; this
+         * stores the choice so Phase 2 routes the FX into the right strip. */
+        ctrl_router_set_bfx_channel((ch_idx < 4) ? ch_idx : 4);
         break;
     }
 
@@ -961,32 +1111,43 @@ void send_rx_key_fl(int key, int op, int sch, long val, float fval, long lval) {
     }
 
     case K_DEPTH: {
-        uint16_t val10 = (uint16_t)(fval * 1023.0f);
+        /* Normalize the raw CC to 0..1, then apply the square (exponential)
+         * depth curve so the top half of the knob sweep is the useful
+         * range. The control path publishes the raw target to SHM; the
+         * audio thread (Phase 2 bfx_route) applies a one-pole low-pass
+         * for zipper-free smoothing — no LP here (event-driven MIDI
+         * intervals would stall or snap the value). */
+        float x = fval;
+        if (x < 0.0f) x = 0.0f;
+        if (x > 1.0f) x = 1.0f;
+        float target = x * x;
+        uint16_t val10 = (uint16_t)(target * 1023.0f);
         local_set10(g_frame_mixer, MX_REG_BFX_DEPTH, val10);
         send_bus_frame(SUBUCOM_BUS_MIXER, g_frame_mixer);
-        /* Wet/dry depth for the DJM A9 Beat-FX engine. */
-        ctrl_router_set_bfx_depth(fval);
+        ctrl_router_set_bfx_depth(target);
         break;
     }
 
     case K_BEATPREV:
-        if (is_press) {
-            if (s_bfx_frac_idx > 0) s_bfx_frac_idx--;
-            g_frame_mixer[MIXER_OFF_BTN_ROW1] |= MIXER_MASK_FX_BEAT_REV;
+        if (is_press && s_bfx_frac_idx > 0) {
+            s_bfx_frac_idx--;
             bfx_publish_beat_ms();
-        } else {
-            g_frame_mixer[MIXER_OFF_BTN_ROW1] &= ~MIXER_MASK_FX_BEAT_REV;
+            /* SINGLE division driver: repaint the panel (byte 86) from the
+             * daemon's 12-preset ladder. We deliberately do NOT fire the
+             * BEAT_REV latch here -- a latch press makes the EP147 app step
+             * its OWN division counter while this byte-86 write steps the
+             * display; two drivers on one panel = the division jumps
+             * (1/2->1, 4->16). Byte 86 is the only driver now. */
+            bfx_fwd_emu(8, bfx_frac_to_preset(s_bfx_frac_idx));
         }
         send_bus_frame(SUBUCOM_BUS_MIXER, g_frame_mixer);
         break;
 
     case K_BEATNEXT:
-        if (is_press) {
-            if (s_bfx_frac_idx < 8) s_bfx_frac_idx++;
-            g_frame_mixer[MIXER_OFF_BTN_ROW1] |= MIXER_MASK_FX_BEAT_FWD;
+        if (is_press && s_bfx_frac_idx < 11) {
+            s_bfx_frac_idx++;
             bfx_publish_beat_ms();
-        } else {
-            g_frame_mixer[MIXER_OFF_BTN_ROW1] &= ~MIXER_MASK_FX_BEAT_FWD;
+            bfx_fwd_emu(8, bfx_frac_to_preset(s_bfx_frac_idx));
         }
         send_bus_frame(SUBUCOM_BUS_MIXER, g_frame_mixer);
         break;

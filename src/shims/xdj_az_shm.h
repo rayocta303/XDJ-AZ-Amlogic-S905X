@@ -92,7 +92,7 @@ typedef struct {
     uint8_t  bfx_quantize_on;       /* Quantize latch (on = FX engages at beat
                                      * grid via bfx_pending_on) */
     uint8_t  bfx_pending_on;        /* FX engage queued, waiting for beat grid */
-    uint8_t  bfx_beat_idx;          /* 0..8 into the beat-fraction table */
+    uint8_t  bfx_beat_idx;          /* 0..11 into the 12-preset beat ladder */
     uint8_t  bfx_active_rack;       /* 0/1 = FLX6 FX Unit 1/2 (last touched) */
 } xdj_az_shared_t;
 #pragma pack(pop)

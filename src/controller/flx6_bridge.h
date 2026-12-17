@@ -151,10 +151,21 @@ int hotcue_delete(int deck, int pad);
 
 void *mixer_engine(void);
 
-/* Map a FLX6 native FX-switch position (0 Delay, 1 Echo, 3 Spiral, 4 Reverb,
- * 6 Flanger, 9 Roll; see map_flx6.c flx6_slots) to the DJM A9 Beat-FX
- * registry type (bfx_fx.h BFX_*); unmapped positions -> BFX_OFF. */
+/* Map an rbp-native FX-switch position (0..13, see bfx_native_map.h) to the
+ * DJM A9 Beat-FX registry type (bfx_fx.h BFX_*). Shared by the FLX6 slot
+ * buttons (map_flx6.c, slots hold the native positions 1/5/3/10/11/6) and the
+ * glass picker, so a hardware pick and a glass pick of the same effect land
+ * on the identical registry id. Out-of-range positions -> BFX_OFF. */
 int flx6_bfx_to_registry(int native_pos);
+
+/* Human-readable name for a DJM A9 Beat-FX registry id (bfx_type) — used in
+ * logs / the panel name cell; strings are kept out of SHM. */
+const char *bfx_registry_name(unsigned type);
+
+/* XDJ-AZ native name for an rbp-native FX-switch position (0..13) — the word
+ * the on-screen glass picker shows (fx_zone.c / bfx_native_map.h). Preferred
+ * in logs/UI so they match the on-screen FX list. */
+const char *bfx_native_name(int native_pos);
 
 /* Bridge lifecycle */
 void az_bridge_init(void);
@@ -166,6 +177,10 @@ extern int active_right_deck;
 void flx6_switch_deck(int deck);
 /* Non-blocking deferred deck-select release; call from the 50 Hz tick worker. */
 void flx6_switch_deck_tick(void);
+/* 50 Hz BFX worker: refresh beat_ms on panel-BPM change and fire any
+ * quantize-deferred FX engage on the next beat grid line. Call from the
+ * 50 Hz tick worker (flx6_tick). */
+void flx6_bfx_tick(void);
 int flx6_get_active_deck(int side);
 
 #endif /* XDJ_AZ_FLX6_BRIDGE_H */

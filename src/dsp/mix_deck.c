@@ -1,21 +1,41 @@
 #include "mix_deck.h"
+#include "curve_lut.h"
 #include <math.h>
 static int unit(float x){return isfinite(x)&&x>=0&&x<=1;}
+static inline int lut_idx(float p) {
+    int i = (int)((1.0f - p) * 1023.0f);
+    if (i < 0) i = 0;
+    if (i > 1023) i = 1023;
+    return i;
+}
+static inline float lut_gain(const int16_t *lut, float p) {
+    return lut[lut_idx(p)] / 32767.0f;
+}
 int lab_mix_valid(const LabMix *s){
  if(!s||s->cue_mask>31||!unit(s->cross_position)||!unit(s->master_gain)||!unit(s->headphones_gain)||!unit(s->cue_master_mix))return 0;
+ if (s->xfader_curve < 0 || s->xfader_curve > 2) return 0;
  for(int c=0;c<4;c++)if(!unit(s->channel_gain[c])||s->cross_assign[c]<-1||s->cross_assign[c]>1)return 0;
  return 1;
 }
 void lab_mix(const LabMix *s,const float *input,float *out,size_t frames){
- float left=cosf(s->cross_position*1.5707963267948966f),right=sinf(s->cross_position*1.5707963267948966f),g[4];
- if(s->cross_position==0)right=0;
- if(s->cross_position==1)left=0;
- for(int c=0;c<4;c++)g[c]=s->channel_gain[c]*(s->cross_assign[c]<0?left:s->cross_assign[c]>0?right:1);
+ const int16_t *xf_lut;
+ switch (s->xfader_curve) {
+ case 0: xf_lut = AZ_XFADER_SHARP; break;
+ case 2: xf_lut = AZ_XFADER_MID_HALF; break;
+ default: xf_lut = AZ_XFADER_MID; break;
+ }
+ float left = lut_gain(xf_lut, s->cross_position);
+ float right = lut_gain(xf_lut, 1.0f - s->cross_position);
+ if (s->cross_position == 0.0f) right = 0.0f;
+ if (s->cross_position == 1.0f) left = 0.0f;
+ float g[4];
+ for(int c=0;c<4;c++) g[c] = s->channel_gain[c] * (s->cross_assign[c] < 0 ? left : s->cross_assign[c] > 0 ? right : 1.0f);
  for(size_t n=0;n<frames;n++)for(int side=0;side<2;side++){
   float master=0,cue=0;
   for(int c=0;c<4;c++){
-   float x=input[n*10+c*2+side];master+=x*g[c];
-   if(s->cue_mask&(1u<<c))cue+=x;
+   float x=input[n*10+c*2+side];
+   master+=x*g[c];
+   if(s->cue_mask&(1u<<c))cue+=x*s->channel_gain[c];
   }
   master*=s->master_gain;
   if(s->cue_mask&0x10)cue+=master;
@@ -24,14 +44,22 @@ void lab_mix(const LabMix *s,const float *input,float *out,size_t frames){
  }
 }
 static void matrix(const LabMix *s,float *m){
- float left=cosf(s->cross_position*1.5707963267948966f),right=sinf(s->cross_position*1.5707963267948966f);
- if(s->cross_position==0)right=0;
- if(s->cross_position==1)left=0;
+ const int16_t *xf_lut;
+ switch (s->xfader_curve) {
+ case 0: xf_lut = AZ_XFADER_SHARP; break;
+ case 2: xf_lut = AZ_XFADER_MID_HALF; break;
+ default: xf_lut = AZ_XFADER_MID; break;
+ }
+ float left = lut_gain(xf_lut, s->cross_position);
+ float right = lut_gain(xf_lut, 1.0f - s->cross_position);
+ if (s->cross_position == 0.0f) right = 0.0f;
+ if (s->cross_position == 1.0f) left = 0.0f;
  for(int c=0;c<4;c++){
-  m[c]=s->channel_gain[c]*s->master_gain*(s->cross_assign[c]<0?left:s->cross_assign[c]>0?right:1);
-  float ch_cue = (s->cue_mask&(1u<<c)) ? (1.0f - s->cue_master_mix) : 0.0f;
-  float mst_cue = (s->cue_mask&0x10) ? ((1.0f - s->cue_master_mix) * m[c]) : 0.0f;
-  m[4+c]=s->headphones_gain*(ch_cue + mst_cue + s->cue_master_mix*m[c]);
+  float ch_gain = s->channel_gain[c];
+  m[c] = ch_gain * s->master_gain * (s->cross_assign[c] < 0 ? left : s->cross_assign[c] > 0 ? right : 1.0f);
+  float ch_cue = (s->cue_mask & (1u << c)) ? (1.0f - s->cue_master_mix) * ch_gain : 0.0f;
+  float mst_cue = (s->cue_mask & 0x10) ? ((1.0f - s->cue_master_mix) * m[c]) : 0.0f;
+  m[4+c] = s->headphones_gain * (ch_cue + mst_cue + s->cue_master_mix * m[c]);
  }
 }
 int lab_mix_ramp_init(LabMixRamp *r,const LabMix *s){

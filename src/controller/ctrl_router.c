@@ -101,12 +101,12 @@ void ctrl_router_set_eq(int ch, int band, float v) {
 
 /* ---- Sound Color FX ---- */
 
-void ctrl_router_publish_cfx(unsigned type, unsigned bank) {
+void ctrl_router_publish_cfx(unsigned type) {
     if (!s_shm)
         return;
     for (int c = 0; c < 4; c++)
         s_shm->cfx_type[c] = (uint8_t)type;
-    s_shm->cfx_bank = (uint8_t)bank;
+    s_shm->cfx_bank = 0; /* flat 7-type model; bank field retired */
     commit();
 }
 
@@ -188,5 +188,16 @@ void ctrl_router_set_bfx_pending(int on) {
     if (!s_shm)
         return;
     s_shm->bfx_pending_on = on ? 1 : 0;
+    commit();
+}
+
+void ctrl_router_set_xfader_curve(int curve) {
+    if (!s_shm)
+        return;
+    /* 0 = SHARP, 1 = MID (default, equal-power), 2 = MID_HALF. Matches
+     * the rbp enum order recovered from SHM table names. */
+    if (curve < 0) curve = 0;
+    if (curve > 2) curve = 2;
+    s_shm->xfader_curve = curve;
     commit();
 }

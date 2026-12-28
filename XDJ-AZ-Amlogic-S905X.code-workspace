@@ -1,0 +1,20 @@
+{
+	"folders": [
+		{
+			"path": "."
+		},
+		{
+			"path": "../RRMODS"
+		},
+		{
+			"path": "../az-runtime-lab-v2"
+		},
+		{
+			"path": "../EngineX-OS-AmlogicS905X"
+		},
+		{
+			"path": "../rx3-study"
+		}
+	],
+	"settings": {}
+}

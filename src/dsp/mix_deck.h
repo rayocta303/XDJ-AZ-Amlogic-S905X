@@ -5,10 +5,11 @@
 typedef struct {
  float channel_gain[4]; /* 0..1 post-decode fader; no EQ/trim stage yet */
  int cross_assign[4];   /* -1 left, 0 bypass, +1 right */
- unsigned cue_mask;     /* bit0 deck1 ... bit3 deck4; pre-fader cue */
+ unsigned cue_mask;     /* bit0 deck1 ... bit3 deck4; post-fader cue (PFL) */
  float cross_position; /* 0 left ... 1 right; equal-power law */
  float master_gain, headphones_gain;
  float cue_master_mix; /* 0 cue sum ... 1 master output */
+ int xfader_curve;      /* 0=SHARP, 1=MID(equal-power), 2=MID_HALF */
 } LabMix;
 int lab_mix_valid(const LabMix *s);
 /* Input: AZ ten-channel interleaved float PCM. Output: master L/R, phones L/R.

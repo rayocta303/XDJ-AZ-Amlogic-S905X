@@ -16,10 +16,11 @@
  * MIXER_OFF_FX_SEL register -- land on the SAME bfx_type the engine applies,
  * instead of three drifting vocabularies.
  *
- * Proprietary AZ wiring. The GPL-3.0 cores (cfx_dsp.h / bfx_extra.c) are
- * unchanged; this only translates an rbp position into a registry id. Header-
- * only: static inline so the EP147 shim build and the flx6_controls daemon
- * each carry their own copy with no cross-.so link. No allocation, no libm.
+ * Proprietary AZ wiring. This only translates an rbp position into a registry
+ * id (the DSP cores are now the Soundpipe-based FxCore in src/dsp/fx/).
+ * Header-only: static inline so the EP147 shim build and the flx6_controls
+ * daemon each carry their own copy with no cross-.so link. No allocation,
+ * no libm.
  */
 #ifndef BFX_NATIVE_MAP_H
 #define BFX_NATIVE_MAP_H

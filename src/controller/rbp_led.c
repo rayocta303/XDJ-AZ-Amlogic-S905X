@@ -28,6 +28,17 @@ static signed char led_mc_last = -1;
 static int led_pad_last[4][8];
 static int led_pad_base[4] = { -1, -1, -1, -1 };
 static unsigned char s_ring_pos[4] = { 0, 0, 0, 0 };
+/* Forward-modelled playhead clock for the ring (see the ring block in
+ * led_thread). The raw SHM playhead is written in irregular bursts, at the
+ * deck's ACTUAL (tempo-offset) rate, so the ring advances on its own ideal
+ * clock driven by an adaptive rate filter and only snaps to the raw value on
+ * a genuine discontinuity (seek / cue / hard scratch). */
+static long s_ring_ideal[4] = { 0, 0, 0, 0 };
+static float s_ring_rate[4] = { 0.0f, 0.0f, 0.0f, 0.0f }; /* playback rate, samples/ms */
+static unsigned long long s_ring_ms[4] = { 0, 0, 0, 0 };
+static long s_ring_last_raw[4] = { 0, 0, 0, 0 };
+static unsigned long long s_ring_last_raw_ms[4] = { 0, 0, 0, 0 };
+static int s_ring_have[4] = { 0, 0, 0, 0 };
 
 static const uint8_t s_pad_channels[4] = { 7, 9, 11, 13 };
 
@@ -255,19 +266,82 @@ void *led_thread(void *arg)
             int ch_cue = me_get_cue(d);
             led_send(sch, 84, &led_pfl_last[d], ch_cue, force);
 
-            /* 5. Jog Display Ring Position (CC 0..3 on Channel 11, 1..72) from live playhead */
+            /* 5. Jog Display Ring Position (CC 0..3 on Channel 11, 1..72).
+             *
+             * The ring follows a forward-modelled playhead clock rather than
+             * sampling the raw SHM value: playhead_pos is written by the
+             * subucom worker in irregular bursts, so a 20 Hz read makes the
+             * 72-LED ring skip / hold / stutter. The model:
+             *   - an adaptive playback-rate filter (samples/ms) is built from
+             *     the raw value's own changes. It converges in ~0.3 s, so
+             *     tempo-offset playback rides smoothly with NO periodic
+             *     resync snap, and short writer stalls no longer snap the
+             *     ring backward;
+             *   - each tick the ideal playhead advances by that filtered
+             *     rate (not a hardcoded 44.1 kHz), giving smooth rotation;
+             *   - a raw jump beyond half a period (>39690 samples) is a
+             *     genuine discontinuity (seek / cue / hard scratch flick):
+             *     snap the ideal to raw and re-seed the rate filter;
+             *   - while paused the ring pins to raw ("record stopped
+             *     there") and the filter re-seeds on resume. */
             if (loaded) {
-                long pos = rbp_get_playing_pos(d);
-                long p = pos % 79380;
+                long raw = rbp_get_playing_pos(d);
+                unsigned long long now = shim_now_ms();
+                if (!s_ring_have[d]) {
+                    s_ring_ideal[d] = raw;
+                    s_ring_rate[d] = 0.0f;
+                    s_ring_ms[d] = now;
+                    s_ring_last_raw[d] = raw;
+                    s_ring_last_raw_ms[d] = now;
+                    s_ring_have[d] = 1;
+                } else {
+                    unsigned long long dtms = now - s_ring_ms[d];
+                    s_ring_ms[d] = now;
+
+                    /* Track raw changes to estimate the playback rate. */
+                    long delta = raw - s_ring_last_raw[d];
+                    if (delta != 0) {
+                        unsigned long long since = now - s_ring_last_raw_ms[d];
+                        s_ring_last_raw[d] = raw;
+                        s_ring_last_raw_ms[d] = now;
+                        if ((delta > 0 ? delta : -delta) > 79380 / 2) {
+                            /* seek / cue / hard scratch: true discontinuity */
+                            s_ring_ideal[d] = raw;
+                            s_ring_rate[d] = 0.0f;
+                        } else {
+                            s_ring_rate[d] += 0.2f * ((float)delta / (float)(since ? since : 1)
+                                                      - s_ring_rate[d]);
+                        }
+                    }
+
+                    if (playing) {
+                        s_ring_ideal[d] += (long)(s_ring_rate[d] * (double)dtms);
+                        /* Safety net: if the filter has not converged (fresh
+                         * seed / rare long writer stall), keep the ring within
+                         * a quarter period of raw; snap and re-seed. */
+                        long dev = raw - s_ring_ideal[d];
+                        if (dev > 79380 / 4 || dev < -79380 / 4) {
+                            s_ring_ideal[d] = raw;
+                            s_ring_rate[d] = 0.0f;
+                        }
+                    } else {
+                        s_ring_ideal[d] = raw;        /* paused: pinned */
+                        s_ring_rate[d] = 0.0f;
+                        s_ring_last_raw[d] = raw;
+                        s_ring_last_raw_ms[d] = now;
+                    }
+                }
+                long p = s_ring_ideal[d] % 79380;
                 if (p < 0) p += 79380;
                 int led = (int)((double)p * 72.0 / 79380.0) + 1;
                 if (led < 1) led = 1;
                 if (led > 72) led = 72;
-                if (led != (int)s_ring_pos[d] || (tick % 4) == 0) {
+                if (led != (int)s_ring_pos[d]) {
                     s_ring_pos[d] = (unsigned char)led;
                     midi_cc(11, d, s_ring_pos[d]);
                 }
             } else {
+                s_ring_have[d] = 0;
                 if (s_ring_pos[d] != 0) {
                     s_ring_pos[d] = 0;
                     midi_cc(11, d, 0);

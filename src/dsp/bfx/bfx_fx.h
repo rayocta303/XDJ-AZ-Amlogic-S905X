@@ -1,98 +1,92 @@
-/* bfx_fx.h -- XDJ-AZ Beat-FX engine: DJM A9 effect list as a pluggable registry.
+/* bfx_fx.h -- XDJ-AZ Beat-FX engine backed by universal FxCore.
  *
  * Software-based Beat FX (the EP147 app is player-only; the real XDJ-AZ DSP
  * lives in the hardware mixer, which the S905X board lacks). This engine owns
- * one Beat-FX unit on the master bus and dispatches to a set of effect cores:
+ * one Beat-FX unit on the master bus and dispatches to the FxCore effect
+ * cores (echo/delay/reverb/flanger/phaser/filter/bitcrush/noise/gcomp).
  *
- *   0 Off, 1 Echo, 2 Delay, 3 Reverb, 4 Flanger, 5 Transient, 6 Pitch,
- *   7 Spiral, 8 Roll, 9 Backspin, 10 Rev Roll.
- *
- * Cores reuse the portable RRMODS `cfx_dsp.h` DSP where it fits (Reverb=Space,
- * Flanger=Zip, Transient=Gate/Comp, Pitch, Spiral=Classic Sweep, Echo=Filter
- * Echo) plus small dedicated ring cores (Delay, Roll) and the `bfx_extra`
- * ring algorithm (Backspin / Rev Roll). All cores are plain C, no libm,
- * rate-independent, caller-supplied delay pool (a too-small pool leaves that
- * core exact-bypass). Audio thread: no locks, no allocation, no logging.
+ * The FxCore delay pool is caller-supplied and allocated ONCE at init
+ * (no audio-thread allocation). A type switch (bfx_fx_set, possibly on the
+ * audio thread during a dsp_seq sync) is a zero-heap, zero-lock state reset.
+ * Audio thread: no locks, no allocation, no logging.
  */
 #ifndef BFX_FX_H
 #define BFX_FX_H
 #include <stdint.h>
 #include "lab_common.h"
-#include "cfx_dsp.h"
+#include "fx_core.h"
 
-/* Delay-pool float count to allocate for one unit (covers the four
- * memory-hungry cores; only one is ever live at a time, so a single
- * buffer of this size serves all of them). ~1.5 MB, sized to hold a
- * multi-beat tail (up to ~4 s stereo @44.1 kHz) so 4-8 beat echoes at
- * 120 BPM do not silently exact-bypass. This is the wrapper's allocation
- * constant; the GPL DSP cores (cfx_dsp.h) are untouched. */
+/* Delay-pool float count for the master-bus unit: ~4.35 s stereo @44.1 kHz
+ * (403200/44100 per channel after the 2-way L/R split), so 4-8 beat echoes
+ * at 120 BPM do not silently exact-bypass. The caller allocates this once. */
 #define BFX_FX_POOL_CAP 384000
 
 /* Beat-FX type list. 18 ids keep the 1:1 XDJ-AZ native UI mapping intact
- * (bfx_native_map.h); only BFX_ECHO has a live DSP core. Every other id is a
- * dry passthrough (the effect DSP was stripped for being buggy/mismatched) --
- * the naming/labels still match the UI, they just produce no audible effect. */
+ * (bfx_native_map.h); each id resolves to a live FxType core.
+ * The naming/labels still match the UI 1:1. */
 enum {
   BFX_OFF = 0,
-  BFX_ECHO,      /* 1  filtered echo / dub echo (the ONLY live effect) */
-  BFX_DELAY,     /* 2  dry */
-  BFX_REVERB,    /* 3  dry */
-  BFX_FLANGER,   /* 4  dry */
-  BFX_TRANSIENT, /* 5  dry */
-  BFX_PITCH,     /* 6  dry */
-  BFX_SPIRAL,    /* 7  dry */
-  BFX_ROLL,      /* 8  dry */
-  BFX_BACKSPIN,  /* 9  dry */
-  BFX_REVROLL,   /* 10 dry */
+  BFX_ECHO,      /* 1  filtered echo / dub echo */
+  BFX_DELAY,     /* 2  BPM-synced delay */
+  BFX_REVERB,    /* 3  reverb */
+  BFX_FLANGER,   /* 4  flanger */
+  BFX_TRANSIENT, /* 5  gate/compression character */
+  BFX_PITCH,     /* 6  pitch character (modulated delay) */
+  BFX_SPIRAL,    /* 7  spiral sweep (modulated delay) */
+  BFX_ROLL,      /* 8  roll (decimation character) */
+  BFX_BACKSPIN,  /* 9  backspin (reversed-echo character) */
+  BFX_REVROLL,   /* 10 reverse roll */
   /* 14 native XDJ-AZ UI types (kept so the 1:1 name mapping survives). */
-  BFX_PING_PONG,    /* 11 dry */
-  BFX_HELIX,        /* 12 dry */
-  BFX_PHASER,       /* 13 dry */
-  BFX_FILTER,       /* 14 dry */
-  BFX_TRIP_FILTER,  /* 15 dry */
-  BFX_TRIP_ROLL,    /* 16 dry */
-  BFX_MOBIUS,       /* 17 dry */
-  BFX_FX_COUNT      /* 18 */
+  BFX_PING_PONG,   /* 11 ping-pong delay */
+  BFX_HELIX,       /* 12 helix sweep */
+  BFX_PHASER,      /* 13 allpass phaser */
+  BFX_FILTER,      /* 14 filter */
+  BFX_TRIP_FILTER, /* 15 triplet filter sweep */
+  BFX_TRIP_ROLL,   /* 16 triplet roll */
+  BFX_MOBIUS,      /* 17 mobius loop */
+  BFX_FX_COUNT     /* 18 */
 };
 
-/* One Beat-FX unit. Allocate (and the delay pool) outside the audio thread.
- * Pool float count is `bfx_fx_pool_size(fs)`; init once at startup. The
- * struct is embedded by value (e.g. `static LabBfxFx g_bfx_fx` in
- * audio_shim.c), so the complete definition lives here, not an opaque tag. */
+/* One Beat-FX unit. Allocate (and the delay pool) outside the audio thread;
+ * init once at startup. The struct is embedded by value
+ * (e.g. `static LabBfxFx g_bfx_fx` in audio_shim.c), so the complete
+ * definition lives here, not an opaque tag. */
 struct LabBfxFx {
   float fs;
-  float *pool;
-  int cap;
-  union {
-    cfx_fecho fecho; /* the only live Beat-FX core after the DSP strip */
-  } fx;
-  int kind;      /* K_* last installed, K_NONE */
+  FxCore fx;     /* universal FxCore (state embedded; pool = fx.pool) */
+  FxType ftype;  /* resolved FxType for the active BFX id */
   unsigned type; /* last accepted BFX_* */
-  float sig_color; /* signature COLOR knob (0..1) giving the type its character */
-  float sig_param; /* signature PARAMETER knob (-1..1) */
   float last_bpm;
+  int power_prev; /* B3: track power state for fade-out detection */
 };
 typedef struct LabBfxFx LabBfxFx;
 
-/* Delay-pool float count for one unit at fs (max of the memory-hungry cores). */
+/* BFX id -> FxType. BFX_OFF maps to FX_ECHO (idle core; the process path
+ * dry-bypasses while type == BFX_OFF or power is off). */
+FxType bfx_to_fxtype(unsigned type);
+
+/* Recommended delay-pool float count for the master-bus unit at fs.
+ * (The pool is caller-allocated once; FxCore only indexes into it.) */
 int bfx_fx_pool_size(float fs);
 
-/* Returns 1 on success. pool may be NULL (memory-hungry cores then bypass). */
+/* Returns 1 on success. pool may be NULL (delay-based cores then
+ * exact-bypass). */
 int bfx_fx_init(LabBfxFx *b, float fs, float *pool, int cap);
 
-/* Control thread: pick the effect. type < 0 or >= BFX_FX_COUNT is rejected
- * (returns -1); otherwise installs that core and returns 1. The 8 cfx cores
- * start fresh (engage fade reset); Backspin/RevRoll switch the extra ring. */
+/* Control OR audio thread: pick the effect. type >= BFX_FX_COUNT is
+ * rejected (returns -1); otherwise a zero-heap core retype and returns 1. */
 int bfx_fx_set(LabBfxFx *b, unsigned type);
 
-/* Audio thread: n interleaved-free stereo frames; in and out may alias.
- * on = Beat-FX power 0/1 (drives the engage fade), depth = wet/dry 0..1,
- * beat_ms = current beat length (echo/roll time + spin/roll length), bpm =
- * source BPM (rate-dependent cores). */
+/* Audio thread: n stereo frames; in and out may alias.
+ * on = Beat-FX power 0/1, depth = wet/dry 0..1, beat_ms = current beat
+ * length, bpm = source BPM (rate-dependent cores). */
 void bfx_fx_process(LabBfxFx *b, const Stereo *in, Stereo *out, int n,
                     int on, float depth, uint32_t beat_ms, float bpm);
 
 /* Clear effect / history / fade state; keep the last accepted type. */
 int bfx_fx_reset(LabBfxFx *b);
+
+/* B3: start fade-out envelope when BFX power goes off. */
+void bfx_fx_off(LabBfxFx *b);
 
 #endif /* BFX_FX_H */

@@ -3,12 +3,13 @@
 #include "mix_deck.h"
 #include "cfx_bank.h"
 #include <stdint.h>
-#include "eq_channel.h"
+#include "eq_manager.h"
 #ifdef LAB_HEADPHONE_DSP
 #include "headphone_dsp.h"
 #endif
 
-/* Per-channel delay-line pool for Color FX cores. 64K floats. */
+/* Per-channel delay-line pool for Color FX cores (allocated once inside the
+ * graph at init; FxCore reuses it, no audio-thread allocation). 64K floats. */
 #define CFX_BANK_POOL_CAP 65536
 
 typedef struct { unsigned type; float color, parameter; } LabCfxControl;
@@ -30,8 +31,8 @@ typedef struct LabDspGraph {
   float route_current[15], route_target[15], route_step[15];
   size_t route_remaining;
   Stereo master_bus[64], cue_bus[64];
-  const LabEqTables *eq_tables; /* borrowed immutable startup fixture */
-  LabChannelEq equalizer[4];
+  int eq_attached;
+  EqManager equalizer[4];
   LabEqControl eq_controls[4];
   unsigned eq_control_valid[4];
   Stereo eq_input[66];
@@ -43,13 +44,11 @@ typedef struct LabDspGraph {
 int lab_dsp_graph_init(LabDspGraph *, unsigned sample_rate, const LabMix *);
 int lab_dsp_graph_set_mix(LabDspGraph *, const LabMix *, size_t ramp_frames);
 /* Atomic snapshot: 1 accepted, -1 invalid.
- * type: 0..15 = bank*4+slot, 16 = Noise+ bonus (see cfx_bank.h). */
+ * type: 0..7 = flat Pioneer Color FX list (see cfx_bank.h). */
 int lab_dsp_graph_set_cfx(LabDspGraph *, unsigned channel, unsigned type,
                           float color, float parameter);
-int lab_dsp_graph_attach_beat(LabDspGraph *, LabBeatFx *);
-/* Startup-only, one attachment. Fixture must remain immutable and alive until
- * graph destruction; it must not reside within graph storage. */
-int lab_dsp_graph_attach_eq(LabDspGraph *, const LabEqTables *);
+/* Startup-only attachment of EqManager. */
+int lab_dsp_graph_attach_eq(LabDspGraph *);
 /* Atomic validation; native retargeting stays available throughout transitions.
  * Mode 0 EQ / 1 isolator; band order HIGH, MID, LOW. Requires attachment. */
 int lab_dsp_graph_set_eq(LabDspGraph *, unsigned channel, unsigned mode,

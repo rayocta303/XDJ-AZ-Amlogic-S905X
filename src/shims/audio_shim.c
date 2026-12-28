@@ -43,7 +43,6 @@
 #include <time.h>
 #include <unistd.h>
 
-#include "eq_channel.h"
 #include "dsp_graph.h"
 #include "bfx_fx.h"
 #include "xdj_az_shm.h"
@@ -97,11 +96,31 @@ static LabDspGraph *g_graph = NULL;
 static uint32_t g_last_dsp_seq = 0;
 static bool g_dsp_active = false;
 static Stereo s_beat_scratch[DSP_BLOCK_FRAMES];
-/* DJM A9 Beat-FX engine (master bus) + its delay-line pool (allocated once,
- * no audio-thread allocation). */
+/* DJM A9 Beat-FX engine (master bus) + its delay-line pool (allocated once
+ * at startup; FxCore only indexes into it -- no audio-thread allocation). */
 static LabBfxFx g_bfx_fx;
 static float s_bfx_pool[BFX_FX_POOL_CAP];
 static int g_last_bfx_type = -1;
+
+/* A4 Startup anti-thump (RX3 rb.conf STARTUP_MUTE_MS / STARTUP_FADE_MS):
+ * after every master open/re-open the output stage holds gain=0 for 1500 ms,
+ * then ramps linearly to 1.0 over 300 ms. State is a single sample counter
+ * (re-armed on the control/open path, consumed on the audio path -- no
+ * allocation, no clock reads in the audio thread). The 44.1 kHz rate is the
+ * only rate the DSP graph accepts, so the ms constants map to fixed counts.
+ * While settled (counter at 0) the branch below computes gain 1.0f and the
+ * `sg != 1.0f` test is false, so the output is bit-identical to the
+ * pre-fade path. */
+#define STARTUP_MUTE_MS 1500u
+#define STARTUP_FADE_MS 300u
+#define STARTUP_MUTE_SAMPLES (STARTUP_MUTE_MS * 44100u / 1000u) /* 66150 */
+#define STARTUP_FADE_SAMPLES (STARTUP_FADE_MS * 44100u / 1000u) /* 13230 */
+static uint32_t s_startup_gain_left = 0;
+
+/* Control/open path only. Re-arms the mute+fade window for the next stream. */
+static void arm_startup_gain(void) {
+  s_startup_gain_left = STARTUP_MUTE_SAMPLES + STARTUP_FADE_SAMPLES;
+}
 
 /* Residue buffer for 64-frame block processing (10 channels float from EP147: 4
  * decks stereo + aux) */
@@ -178,7 +197,7 @@ static void init_shm(void) {
           g_shm->eq_mid[c] = 0.5f;
           g_shm->eq_low[c] = 0.5f;
           g_shm->eq_mode[c] = 0;      /* 0 = EQ, 1 = Isolator */
-          g_shm->cfx_type[c] = 0;     /* 0 = Off (bank layout, see cfx_bank.h) */
+          g_shm->cfx_type[c] = 0;     /* 0 = Off (flat 7-type list, see cfx_bank.h) */
           g_shm->cfx_color[c] = 0.5f; /* Center = Dry */
           g_shm->cfx_param[c] = 0.5f;
           g_shm->cross_assign[c] = 0; /* 0 = THRU */
@@ -193,6 +212,7 @@ static void init_shm(void) {
         g_shm->bfx_power = 0;
         g_shm->bfx_depth = 1.0f;      /* Fully wet while active */
         g_shm->bfx_beat_ms = 500;     /* 1/2 beat @ 120 BPM */
+        g_shm->xfader_curve = 1;      /* 1 = MID (equal-power default, matches RX3) */
         g_shm->dsp_seq++;
       }
     }
@@ -216,35 +236,33 @@ static void init_dsp(void) {
                         .master_gain = 1.0f,
                         .headphones_gain = 1.0f,
                         .cue_master_mix = 0.0f,
-                        .cue_mask = 0x00};
+                        .cue_mask = 0x00,
+                        .xfader_curve = 1};
 
   if (lab_dsp_graph_init(g_graph, 44100, &initial_mix) != 1) {
     fprintf(stderr, LOG_TAG "ERROR: lab_dsp_graph_init failed\n");
     return;
   }
 
-  /* DJM A9 Beat-FX engine on the master bus. The engine re-initializes the
-   * Backspin/Rev Roll ring (bfx_extra) itself, so no separate call is needed. */
+  /* DJM A9 Beat-FX engine on the master bus. Its FxCore delay pool is
+   * allocated once here; FxCore only indexes into it on the audio thread. */
   int pool_cap = bfx_fx_pool_size(44100.f);
   if (pool_cap > (int)sizeof(s_bfx_pool) / sizeof(s_bfx_pool[0]))
     pool_cap = (int)sizeof(s_bfx_pool) / sizeof(s_bfx_pool[0]);
-  bfx_fx_init(&g_bfx_fx, 44100.f, s_bfx_pool, pool_cap);
+  if (bfx_fx_init(&g_bfx_fx, 44100.f, s_bfx_pool, pool_cap) != 1) {
+    fprintf(stderr, LOG_TAG "WARNING: bfx_fx_init failed\n");
+  }
   bfx_fx_set(&g_bfx_fx, BFX_OFF);
 
-  const LabEqTables *tables = get_embedded_eq_tables();
-  if (tables && lab_eq_tables_valid(tables)) {
-    if (lab_dsp_graph_attach_eq(g_graph, tables) == 1) {
-      for (unsigned c = 0; c < 4; c++) {
-        lab_dsp_graph_set_eq(g_graph, c, 0, 0.5f, 0.5f, 0.5f);
-        lab_dsp_graph_set_cfx(g_graph, c, 1, 0.5f, 0.5f);
-      }
-      fprintf(stderr, LOG_TAG "Authentic Pioneer EQ/Isolator and CFX Graph "
-                              "attached successfully\n");
-    } else {
-      fprintf(stderr, LOG_TAG "WARNING: lab_dsp_graph_attach_eq returned -1\n");
+  if (lab_dsp_graph_attach_eq(g_graph) == 1) {
+    for (unsigned c = 0; c < 4; c++) {
+      lab_dsp_graph_set_eq(g_graph, c, 0, 0.5f, 0.5f, 0.5f);
+      lab_dsp_graph_set_cfx(g_graph, c, CFX_OFF, 0.5f, 0.5f);
     }
+    fprintf(stderr, LOG_TAG "Clean EqManager and FxCore CFX Graph "
+                            "attached successfully\n");
   } else {
-    fprintf(stderr, LOG_TAG "WARNING: Embedded EQ tables validation failed\n");
+    fprintf(stderr, LOG_TAG "WARNING: lab_dsp_graph_attach_eq returned -1\n");
   }
 
   g_dsp_active = true;
@@ -269,7 +287,8 @@ static void sync_dsp_from_shm(void) {
       .master_gain = g_shm->master_gain,
       .headphones_gain = g_shm->headphones_gain,
       .cue_master_mix = g_shm->cue_master_mix,
-      .cue_mask = g_shm->cue_mask};
+      .cue_mask = g_shm->cue_mask,
+      .xfader_curve = g_shm->xfader_curve};
   lab_dsp_graph_set_mix(g_graph, &mix, 64);
 
   for (unsigned c = 0; c < 4; c++) {
@@ -286,6 +305,9 @@ static void sync_dsp_from_shm(void) {
     if (bfx_fx_set(&g_bfx_fx, g_shm->bfx_type) != 1)
       bfx_fx_set(&g_bfx_fx, BFX_OFF);
   }
+
+  /* B3: track bfx_power for envelope-driven fade-out.
+   * The audio thread handles the edge detection and fade-out. */
 }
 
 static void init_real(void) {
@@ -373,6 +395,7 @@ int snd_pcm_open(snd_pcm_t **pcmp, const char *name, snd_pcm_stream_t stream,
     if (err == 0 && probe) {
       *pcmp = probe;
       s_is_null_fallback = false;
+      arm_startup_gain();
       fprintf(stderr,
               LOG_TAG "snd_pcm_open('%s') -> Retargeted to '%s' (Handle=%p)\n",
               name ? name : "null", target, probe);
@@ -388,6 +411,7 @@ int snd_pcm_open(snd_pcm_t **pcmp, const char *name, snd_pcm_stream_t stream,
       if (err == 0 && probe) {
         *pcmp = probe;
         s_is_null_fallback = false;
+        arm_startup_gain();
         fprintf(stderr,
                 LOG_TAG "snd_pcm_open('%s') succeeded (Handle=%p)\n",
                 name, probe);
@@ -403,6 +427,7 @@ int snd_pcm_open(snd_pcm_t **pcmp, const char *name, snd_pcm_stream_t stream,
       if (err == 0 && probe) {
         *pcmp = probe;
         s_is_null_fallback = false;
+        arm_startup_gain();
         fprintf(stderr,
                 LOG_TAG "snd_pcm_open('%s') -> Retargeted to '%s' on retry %d (Handle=%p)\n",
                 name ? name : "null", target, attempt + 1, probe);
@@ -417,6 +442,7 @@ int snd_pcm_open(snd_pcm_t **pcmp, const char *name, snd_pcm_stream_t stream,
     if (err == 0 && probe) {
       *pcmp = probe;
       s_is_null_fallback = true;
+      arm_startup_gain(); /* re-arm on every master open, fallback included */
       clock_gettime(CLOCK_MONOTONIC, &s_pacing_time);
       fprintf(stderr,
               LOG_TAG "snd_pcm_open: Hardware DAC offline, successfully fell back to 'null' with monotonic pacing (Handle=%p)\n",
@@ -636,17 +662,6 @@ snd_pcm_sframes_t snd_pcm_writei(snd_pcm_t *pcm, const void *buffer,
     return res;
   }
 
-  static int s_log_count = 0;
-  if (s_log_count++ < 5) {
-    const uint8_t *b = (const uint8_t *)buffer;
-    fprintf(stderr,
-            LOG_TAG "writei call #%d: size=%lu format=%d (%s) bytes: %02x %02x "
-                    "%02x %02x %02x %02x %02x %02x\n",
-            s_log_count, (unsigned long)size, (int)g_configured_format,
-            snd_pcm_format_name(g_configured_format), b[0], b[1], b[2], b[3],
-            b[4], b[5], b[6], b[7]);
-  }
-
   /* Synchronize DSP mixer knobs and faders from shared memory */
   sync_dsp_from_shm();
 
@@ -699,6 +714,26 @@ snd_pcm_sframes_t snd_pcm_writei(snd_pcm_t *pcm, const void *buffer,
         size_t bi = f * 10;
         size_t bo = f * 4;
 
+        /* A4 startup anti-thump: sample-counted output-stage gain (mute then
+         * linear fade). Settled value is exactly 1.0f, so after 1.8 s the
+         * multiplications below are no-ops and the stream is bit-identical
+         * to the pre-fade path. Pure counter decrement -- no clock reads,
+         * no allocation, pacing untouched. */
+        float sg = 1.0f;
+        if (s_startup_gain_left) {
+          /* Mute window: gain holds 0.0. Fade window (last FADE_SAMPLES):
+           * linear ramp step k (k = 0..FADE-1): gain = (k+1)/FADE, starting
+           * at 1/13230 and landing on exactly 1.0f on the last fade sample
+           * (counter -> 0). After the window the counter is 0 and sg stays
+           * exactly 1.0f, so the `sg != 1.0f` test below is false and the
+           * stream is bit-identical to the pre-fade path. */
+          sg = 0.0f;
+          if (s_startup_gain_left <= STARTUP_FADE_SAMPLES)
+            sg = (float)(STARTUP_FADE_SAMPLES - s_startup_gain_left + 1u) /
+                  (float)STARTUP_FADE_SAMPLES;
+          s_startup_gain_left--;
+        }
+
         /* Pre-fader channel peak metering:
          * Ch 0 (Deck 1): bi + 0 (L), bi + 1 (R)
          * Ch 1 (Deck 2): bi + 2 (L), bi + 3 (R)
@@ -722,6 +757,15 @@ snd_pcm_sframes_t snd_pcm_writei(snd_pcm_t *pcm, const void *buffer,
         float mr = s_out4_buf[bo + 1];
         float cl = s_out4_buf[bo + 2];
         float cr = s_out4_buf[bo + 3];
+
+        /* A4 output-stage gain (settled = exactly 1.0f, a no-op) applied at
+         * the clip location so the fade cannot itself create overflow. */
+        if (sg != 1.0f) {
+          ml *= sg;
+          mr *= sg;
+          cl *= sg;
+          cr *= sg;
+        }
 
         /* Track Master & Cue peaks */
         if (fabsf(ml) > peak_master_l)

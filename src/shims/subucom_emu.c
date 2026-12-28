@@ -180,6 +180,7 @@ static void update_shm_mosi(uint8_t bus, const void *data, uint32_t sz) {
                     memset(g_shm, 0, sizeof(xdj_az_shared_t));
                     g_shm->magic = XDJ_AZ_SHM_MAGIC;
                     g_shm->version = 1;
+                    g_shm->xfader_curve = 1;  /* 1 = MID (equal-power default, matches RX3) */
                 }
             }
         }

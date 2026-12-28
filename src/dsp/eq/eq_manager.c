@@ -11,6 +11,75 @@
 #define M_PI 3.14159265358979323846f
 #endif
 
+/* D2 EQ parameter glide constants (RX3 @0x429aa0/0x429aa4,
+ * TwoBandEqualizer variant @0x42d058/5c carries the same pair).
+ * Unit note: RX3's native block size is unconfirmed (plan §4 R3); 14 steps
+ * is the verified constant. AZ consumes parameter changes per 64-frame graph
+ * block, so the glide advances 1 step per block = 20.3 ms @44.1 kHz.
+ * Re-tune here if target telemetry proves a different native unit. */
+#define EQ_SMOOTHING_ADDTIMING 14
+#define EQ_SMOOTHING_SLOPE     1.0f
+
+/* Glided value layout (18 floats):
+ *  [0..4]   Normal-EQ low shelf biquad coeffs
+ *  [5..9]   Normal-EQ mid peak biquad coeffs
+ *  [10..14] Normal-EQ high shelf biquad coeffs
+ *  [15..17] Isolator linear band gains (L, M, H)
+ */
+#define EQ_GLIDE_N 18
+
+/* Re-target the glide from the current coefficients toward the new values.
+ * Control-thread side (set_gains); the audio thread advances the glide once
+ * per 64-frame graph block, which is the grain at which AZ publishes
+ * parameter changes (dsp_seq-driven control updates, plan §4 R3 seed
+ * assumption -- block grain, not wall clock). */
+static void eq_glide_retarget(EqManager *em) {
+    const BiquadCoeff *src[3] = {
+        &em->low_shelf.stage.coeff, &em->mid_peak.stage.coeff,
+        &em->high_shelf.stage.coeff};
+    for (int i = 0; i < 3; i++)
+        for (int k = 0; k < 5; k++)
+            em->glide_tgt[3 * i + k] = ((const float *)src[i])[k];
+    em->glide_tgt[15] = em->lin_l;
+    em->glide_tgt[16] = em->lin_m;
+    em->glide_tgt[17] = em->lin_h;
+
+    for (int i = 0; i < EQ_GLIDE_N; i++)
+        em->eq_glide_active |= (em->glide_tgt[i] != em->glide_cur[i]);
+}
+
+/* First-order glide step, audio-thread safe: no alloc/log/lock. Runs once
+ * per eq_manager_process() block. alpha = SLOPE / ADDTIMING per step gives
+ * a time constant of ~ADDTIMING blocks (14 * 64 = 896 samples = 20.3 ms at
+ * 44.1 kHz). Saturates to exact target when close so settled output is
+ * bit-stable; no re-target means the arrays stay put and the output is
+ * bit-identical to the pre-glide behavior (param-0 / neutral convention). */
+static void eq_glide_advance(EqManager *em) {
+    if (!em->eq_glide_active)
+        return;
+    const float alpha = EQ_SMOOTHING_SLOPE / (float)EQ_SMOOTHING_ADDTIMING;
+    int converged = 1;
+    for (int i = 0; i < EQ_GLIDE_N; i++) {
+        float diff = em->glide_tgt[i] - em->glide_cur[i];
+        em->glide_cur[i] += diff * alpha;
+        if (fabsf(em->glide_tgt[i] - em->glide_cur[i]) > 1e-6f)
+            converged = 0;
+    }
+    if (converged) {
+        memcpy(em->glide_cur, em->glide_tgt, sizeof(em->glide_cur));
+        em->eq_glide_active = 0;
+    }
+    /* Apply the glided values to the live filter state. */
+    BiquadCoeff *dst[3] = {
+        &em->low_shelf.stage.coeff, &em->mid_peak.stage.coeff,
+        &em->high_shelf.stage.coeff};
+    for (int i = 0; i < 3; i++)
+        memcpy(dst[i], &em->glide_cur[3 * i], 5 * sizeof(float));
+    em->lin_l = em->glide_cur[15];
+    em->lin_m = em->glide_cur[16];
+    em->lin_h = em->glide_cur[17];
+}
+
 /* Standard inline helper for processing one sample through a biquad stage */
 static inline float biquad_process_sample(BiquadState *s, float sample, int channel) {
     float *x1 = (channel == 0) ? &s->x1_l : &s->x1_r;
@@ -184,11 +253,26 @@ void eq_manager_init(EqManager *em, float fs) {
 
     // Calculate initial Normal EQ coefficients
     eq_manager_set_gains(em, 0.5f, 0.5f, 0.5f);
+    /* Snap the glide to the neutral coefficients so the audio path starts
+     * bit-identical with the pre-glide behavior (neutral params = neutral
+     * output). No glide is in flight at attach time. */
+    memcpy(em->glide_cur, em->glide_tgt, sizeof(em->glide_cur));
+    em->eq_glide_active = 0;
+}
+
+/* Snap the glide to its target. Used where filter state is hard-reset
+ * (mode switch): the biquad memory (x/y) is zeroed, so a mid-glide
+ * coefficient set would re-excite the fresh filters with a transient that
+ * the old smoothing never produced. Control-thread only. */
+static void eq_glide_snap(EqManager *em) {
+    memcpy(em->glide_cur, em->glide_tgt, sizeof(em->glide_cur));
+    em->eq_glide_active = 0;
 }
 
 void eq_manager_set_mode(EqManager *em, int mode) {
     if (em->mode != mode) {
         em->mode = mode;
+        eq_glide_snap(em);
         biquad_reset(&em->low_shelf.stage);
         biquad_reset(&em->mid_peak.stage);
         biquad_reset(&em->high_shelf.stage);
@@ -204,10 +288,18 @@ void eq_manager_set_mode(EqManager *em, int mode) {
     }
 }
 
+/* Linear gain for an isolator band from its normalized knob value [0..1]. */
+static float iso_lin_gain(float norm) {
+    return (norm <= 0.001f) ? 0.0f : powf(10.0f, gain_to_db(norm, 1) / 20.0f);
+}
+
 void eq_manager_set_gains(EqManager *em, float low, float mid, float high) {
     em->gain_l = low;
     em->gain_m = mid;
     em->gain_h = high;
+    em->lin_l = iso_lin_gain(low);
+    em->lin_m = iso_lin_gain(mid);
+    em->lin_h = iso_lin_gain(high);
 
     if (em->mode == 0) {
         // Normal EQ mode: calculate biquad shelf/peaking filters
@@ -223,10 +315,29 @@ void eq_manager_set_gains(EqManager *em, float low, float mid, float high) {
         calc_peaking(&em->mid_peak.stage.coeff, em->mid_peak.freq, mid_db, 1.0f, em->fs);
         calc_high_shelf(&em->high_shelf.stage.coeff, em->high_shelf.freq, high_db, em->fs);
     }
+
+    /* D2: re-target the first-order glide toward the freshly computed
+     * coefficients / isolator gains. The audio thread (per 64-frame block)
+     * walks glide_cur toward glide_tgt; if nothing changed, the glide stays
+     * idle and the output remains bit-identical to the pre-glide path.
+     * This setter runs on the control thread only -- no lock/alloc needed. */
+    eq_glide_retarget(em);
 }
 
 void eq_manager_process(EqManager *em, const Stereo *in, Stereo *out, int n) {
     if (!em || !in || !out || n <= 0) return;
+
+    /* D2: advance the parameter glide at 64-sample block grain (audio thread:
+     * no alloc/log/lock; static state only).
+     *
+     * The production graph calls this with n=64, i.e. one step per block
+     * (= 1.451 ms @44.1 kHz), so the 14-step ADDTIMING window spans 14 blocks
+     * (896 samples, plan §4 R3 block-grain seed). Batched calls (n>64) advance
+     * one step per 64 samples; once converged the flag is 0 and the remaining
+     * iterations are a single early-return. When idle (no re-target) every
+     * iteration early-returns and the coefficients stay bit-identical. */
+    for (int i = 0; i < n; i += 64)
+        eq_glide_advance(em);
 
     if (em->mode == 0) {
         /* Normal EQ: 3 biquad filters in series */
@@ -245,10 +356,9 @@ void eq_manager_process(EqManager *em, const Stereo *in, Stereo *out, int n) {
             out[i].r = r;
         }
     } else {
-        /* Isolator mode: LR4 Crossover Split -> Apply linear gains -> Sum */
-        float g_l = (em->gain_l <= 0.001f) ? 0.0f : powf(10.0f, gain_to_db(em->gain_l, 1) / 20.0f);
-        float g_m = (em->gain_m <= 0.001f) ? 0.0f : powf(10.0f, gain_to_db(em->gain_m, 1) / 20.0f);
-        float g_h = (em->gain_h <= 0.001f) ? 0.0f : powf(10.0f, gain_to_db(em->gain_h, 1) / 20.0f);
+        /* Isolator mode: LR4 Crossover Split -> Apply pre-computed linear
+         * gains -> Sum. No trig in the audio path (gains cached in set_gains). */
+        const float g_l = em->lin_l, g_m = em->lin_m, g_h = em->lin_h;
 
         for (int i = 0; i < n; i++) {
             for (int ch = 0; ch < 2; ch++) {

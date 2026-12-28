@@ -139,6 +139,7 @@ static int jog_scale = 1;
 static int jog_ppr = 720;
 static int jog_rev = 0;
 static int jog_idle_ms = 120;
+static int jog_coast_ms = 120;   /* extra glide-down time after idle before hard stop */
 static int jog_verbose = 0;
 static int tempo_verbose = 0;
 static int tempo_rev = 0;
@@ -165,6 +166,8 @@ struct jog_ctrl {
     int sch;
     unsigned int vpos;
     float speed;
+    float speed_ema;   /* smoothed speed fed to the platter (kills event spikes) */
+    float speed_base;  /* release-time speed, captured for the linear coast glide */
     unsigned long long last_ms;
     int moving;
     int started;
@@ -558,35 +561,89 @@ static void flx6_jog(int ch, int val)
     if (dp > 4096) dp = 4096;
     if (dp < -4096) dp = -4096;
 
+    /* Fresh gesture after an idle/coast stop: re-seed last_ms so the very
+     * first intra-gesture event is measured over a real interval, not the
+     * whole idle+coast gap (which would produce a ~0 speed and a dead
+     * zone of the first detent). */
+    if (!s->moving)
+        s->last_ms = t;
     float dt = (float)(long long)(t - s->last_ms) / 1000.0f;
     s->last_ms = t;
     if (dt < 0.0005f) dt = 0.0005f;
 
     s->vpos = (unsigned int)(s->vpos + (unsigned int)dp) & 0xFFFFu;
     /* Speed uses the raw event delta d (already calibrated); dp carries the
-     * extra jog_scale*mult, so it must not feed the speed term. */
+     * extra jog_scale*mult, so it must not feed the speed term. A flick
+     * produces a burst of events with tiny dt in between, so the raw
+     * per-event speed spikes wildly; the platter period must follow the
+     * smoothed rate instead, or the platter jumps between speeds every
+     * event. */
     float speed = ((float)d / (float)jog_ppr / dt) * mult;
     if (speed > 8.0f) speed = 8.0f;
     if (speed < -8.0f) speed = -8.0f;
 
-    s->moving = 1;
-    s->speed = speed;
-    send_rx_key_fl(K_JOG_ROT, OP_ROTATE, s->sch, 0, speed, (long)s->vpos);
+    /* The dt floor (0.5 ms) is a coarse floor, so the first sample after a
+     * stop is inflated; down-weight it to keep a flick from pinning the
+     * platter at the clamp. */
+    int first_sample = !s->moving;
+    if (first_sample)
+        speed = 0.5f * speed;
+
+    if (first_sample) {
+        s->speed_ema = speed;                 /* fresh start: no smoothing */
+        s->moving = 1;
+    } else if ((speed < 0.0f) != (s->speed_ema < 0.0f)) {
+        /* Direction reversal mid-gesture: do not blend across zero, or the
+         * platter lags ~30-80 ms keeping the old speed. Snap to half the
+         * new sample; the EMA within the new sign run takes over from
+         * there. */
+        s->speed_ema = 0.5f * speed;
+    } else {
+        s->speed_ema += 0.35f * (speed - s->speed_ema);
+    }
+    s->speed = s->speed_ema;
+    send_rx_key_fl(K_JOG_ROT, OP_ROTATE, s->sch, 0, s->speed, (long)s->vpos);
     if (jog_verbose)
         klog("[map_flx6] jog ch%d delta=%d speed=%.2f pos=%u (deck %d)\n",
-             ch, d, (double)speed, s->vpos, s->sch);
+             ch, d, (double)s->speed, s->vpos, s->sch);
 }
 
-/* Jog idle handler */
+/* Jog idle handler: after the input idle window, glide the platter down
+ * over the coast window instead of snapping to STOPPED dead. A flick
+ * released by the DJ should coast like a record on the mat, not freeze.
+ *
+ * The decay is linear in elapsed coast time (E0 * f, f: 1 -> 0), based on
+ * the release-time speed captured at the idle start. last_ms stays pinned
+ * to the last encoder event, so `since` grows on every tick and the glide
+ * runs to zero on its own. (The earlier version re-multiplied its own
+ * decaying output every tick, which compounded to a fast front-loaded stop.) */
 static void flx6_jog_idle(void)
 {
     unsigned long long t = shim_now_ms();
     for (int i = 0; i < 4; i++) {
         struct jog_ctrl *s = &jog_state[i];
         if (!s->started || !s->moving) continue;
-        if ((unsigned long long)(t - s->last_ms) < (unsigned long long)jog_idle_ms) continue;
+        unsigned long long since = t - s->last_ms;
+        if (since < (unsigned long long)jog_idle_ms) {
+            /* Capture the release speed once when the idle window opens so
+             * a mid-gesture tick can't re-capture it. */
+            s->speed_base = s->speed_ema;
+            continue;
+        }
+        if (jog_coast_ms > 0 &&
+            since < (unsigned long long)(jog_idle_ms + jog_coast_ms)) {
+            float f = (float)((unsigned long long)jog_idle_ms + jog_coast_ms - since) /
+                      (float)jog_coast_ms;
+            if (f > 1.0f) f = 1.0f;
+            if (f < 0.0f) f = 0.0f;
+            s->speed = s->speed_base * f;
+            send_rx_key_fl(K_JOG_ROT, OP_ROTATE, s->sch, 0, s->speed, (long)s->vpos);
+            continue;
+        }
         s->moving = 0;
         s->speed = 0.0f;
+        s->speed_ema = 0.0f;
+        s->speed_base = 0.0f;
         send_rx_key_fl(K_JOG_ROT, OP_ROTATE, s->sch, 0, 0.0f, (long)s->vpos);
     }
 }
@@ -702,6 +759,8 @@ static void flx6_build(void)
     jog_rev = env_on("JOG_REV", 0);
     jog_idle_ms = env_num("JOG_IDLE_MS", 120);
     if (jog_idle_ms < 10) jog_idle_ms = 10;
+    jog_coast_ms = env_num("JOG_COAST_MS", 120);
+    if (jog_coast_ms < 0) jog_coast_ms = 0;
     mastervol_mid = env_dnum("MIRROR_GAIN_MID", MIRROR_GAIN_MID_DEFAULT);
     jog_verbose = env_on("JOG_VERBOSE", 0);
     tempo_verbose = env_on("TEMPO_VERBOSE", 0);
@@ -713,6 +772,8 @@ static void flx6_build(void)
         jog_state[d].sch = d + 1;
         jog_state[d].vpos = 0;
         jog_state[d].speed = 0.0f;
+        jog_state[d].speed_ema = 0.0f;
+        jog_state[d].speed_base = 0.0f;
         jog_state[d].last_ms = 0;
         jog_state[d].moving = 0;
         jog_state[d].started = 0;

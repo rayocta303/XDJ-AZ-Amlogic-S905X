@@ -4,11 +4,11 @@
 # verified on the target without a debugger. Run on the Armbian board:
 #     python3 shm_snap.py [N]      # N optional: repeat N times, 0.5 s apart
 #
-# Offsets mirror src/shims/xdj_az_shm.h (pragma pack(1), 862 B total).
+# Offsets mirror src/shims/xdj_az_shm.h (pragma pack(1), 866 B total).
 import struct, sys, time, fcntl
 
 PATH = "/dev/shm/xdj_az_shared"
-SIZE = 862
+SIZE = 866
 
 # --- field offsets (computed from xdj_az_shm.h, pack(1)) -------------------
 # We decode only the fields that matter for the FX corrections; offsets are

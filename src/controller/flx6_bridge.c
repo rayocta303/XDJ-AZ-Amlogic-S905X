@@ -30,6 +30,8 @@
 #include "xdj_az_abi64.h"
 #include "xdj_az_shm.h"
 #include "bfx_native_map.h"
+#include "cfx_bank.h"
+#include "curve_lut.h"
 
 #define UDP_TARGET_IP      "127.0.0.1"
 #define UDP_TARGET_PORT    9999
@@ -298,7 +300,17 @@ void me_set_channel_fader(int input, float f) {
     if (f < 0.0f) f = 0.0f;
     if (f > 1.0f) f = 1.0f;
     s_channel_fader[input] = f;
-    uint16_t fader10 = (uint16_t)(f * 1023.0f);
+
+    /* PARITY_PLAN A1: apply RX3 fader taper LUT instead of linear law.
+     * Orientation: LUT index 0 = fader up (+0 dB), 1023 = down (-inf).
+     * idx = (int)((1.0f - f) * 1023.0f); clamp 0..1023.
+     * gain = AZ_FADER_CURVE[idx] / 32767.0f.
+     * Endpoints exact: f=1.0 -> idx 0 -> 32767/32767 = 1.0; f=0.0 -> idx 1023 -> 0.0. */
+    int idx = (int)((1.0f - f) * 1023.0f + 0.5f);
+    if (idx < 0) idx = 0;
+    if (idx > 1023) idx = 1023;
+    float gain = AZ_FADER_CURVE[idx] / 32767.0f;
+    uint16_t fader10 = (uint16_t)(f * 1023.0f);  /* hardware still gets linear position */
 
     if (input == 0)      local_set10(g_frame_mixer, MX_REG_CH1_FADER, fader10);
     else if (input == 1) local_set10(g_frame_mixer, MX_REG_CH2_FADER, fader10);
@@ -306,7 +318,7 @@ void me_set_channel_fader(int input, float f) {
     else if (input == 3) local_set10(g_frame_mixer, MX_REG_CH4_FADER, fader10);
     send_bus_frame(SUBUCOM_BUS_MIXER, g_frame_mixer);
 
-    ctrl_router_set_channel_gain(input, f);
+    ctrl_router_set_channel_gain(input, gain);
 }
 
 float me_get_channel_fader(int input) {
@@ -345,6 +357,7 @@ int me_get_crossfader_assign(int input) {
 
 void me_set_crossfader_curve(int curve) {
     g_xfader_curve = curve;
+    ctrl_router_set_xfader_curve(curve);
 }
 
 int me_get_crossfader_curve(void) {
@@ -484,18 +497,15 @@ static const int s_bfx_fractions[12][2] = {
 static int s_bfx_frac_idx = 7; /* Default: 1 beat (glass preset 10), matching the
                                 * app's on-screen boot division. 500 ms @120 BPM. */
 
-/* Active Sound Color FX bank (0..3). The 3 physical Sound Color buttons
- * drive slots 1..3 of the active bank; the 4th button toggles the bank.
- * type = bank*4 + slot (see cfx_bank.h). 0 = Off. */
-static int s_cfx_bank = 0;
-
-static unsigned cfx_slot_type(unsigned slot) {
-    return (unsigned)s_cfx_bank * 4u + slot;
-}
+/* Active Sound Color FX type (flat 7-type Pioneer list, see cfx_bank.h).
+ * The 6 physical Sound Color buttons toggle their own type; pressing the
+ * active button again turns Color FX off. 0 = Off. */
+static unsigned s_cfx_active = 0;
 
 /* Apply a Sound Color FX type to every channel and refresh shared memory. */
 static void cfx_publish(unsigned type) {
-    ctrl_router_publish_cfx(type, s_cfx_bank);
+    s_cfx_active = type;
+    ctrl_router_publish_cfx(type);
 }
 
 int rbp_beatfx_numer(void) {
@@ -834,43 +844,26 @@ void send_rx_key_fl(int key, int op, int sch, long val, float fval, long lval) {
     case K_SPACE:
     case K_CRUSH:
     case K_SWEEP: {
-        /* Sound Color FX, bank model (see cfx_bank.h, type = bank*4+slot):
-         *   K_FILTER  -> slot 1 of the active bank
-         *   K_DUBECHO -> slot 2
-         *   K_NOISE   -> slot 3
-         *   K_SWEEP   -> next bank (wraps 3 -> 0)
-         *   K_SPACE   -> previous bank (wraps 0 -> 3)
-         *   K_CRUSH   -> FX off (type 0)
-         * Bank 0: Sweep/Space/Noise . Bank 1: Crush/Jet/GComp
-         * Bank 2: Trem/Zip/CSweep    . Bank 3: Vowel/Pitch/FEcho */
-        unsigned slot = 1;
-        uint8_t mask = MIXER_MASK_SCFX_FILTER;
-        int bank_step = 0;
-        if (key == K_FILTER)       { slot = 1; mask = MIXER_MASK_SCFX_FILTER; }
-        else if (key == K_DUBECHO) { slot = 2; mask = MIXER_MASK_SCFX_DUBECHO; }
-        else if (key == K_NOISE)   { slot = 3; mask = MIXER_MASK_SCFX_NOISE; }
-        else if (key == K_SWEEP)   { bank_step = +1; }
-        else if (key == K_SPACE)   { bank_step = -1; }
+        /* Sound Color FX, flat model (cfx_bank.h, 7 standard Pioneer types
+         * CFX_OFF..CFX_GCOMP). Each of the 6 physical SCFX buttons toggles
+         * its own type; pressing the active button again turns Color FX off.
+         * CFX_GCOMP is the 7th standard type (reachable via the panel
+         * picker), with no physical button. */
+        unsigned type;
+        uint8_t mask;
+        if (key == K_FILTER)       { type = CFX_FILTER;  mask = MIXER_MASK_SCFX_FILTER; }
+        else if (key == K_DUBECHO) { type = CFX_DUBECHO; mask = MIXER_MASK_SCFX_DUBECHO; }
+        else if (key == K_NOISE)   { type = CFX_NOISE;   mask = MIXER_MASK_SCFX_NOISE; }
+        else if (key == K_SWEEP)   { type = CFX_SWEEP;   mask = MIXER_MASK_SCFX_SWEEP; }
+        else if (key == K_SPACE)   { type = CFX_SPACE;   mask = MIXER_MASK_SCFX_SPACE; }
+        else                       { type = CFX_CRUSH;   mask = MIXER_MASK_SCFX_CRUSH; }
 
-        if (bank_step) {
-            s_cfx_bank = ((s_cfx_bank + bank_step) % 4 + 4) % 4;
-            cfx_publish(0); /* new bank starts clean (FX off) */
-            g_frame_mixer[MIXER_OFF_BTN_ROW2] &= ~(MIXER_MASK_SCFX_SPACE | MIXER_MASK_SCFX_DUBECHO |
-                                                   MIXER_MASK_SCFX_CRUSH | MIXER_MASK_SCFX_SWEEP |
-                                                   MIXER_MASK_SCFX_NOISE | MIXER_MASK_SCFX_FILTER);
-            g_frame_mixer[MIXER_OFF_BTN_ROW2] |= (bank_step > 0) ? MIXER_MASK_SCFX_SWEEP
-                                                                 : MIXER_MASK_SCFX_SPACE;
-            send_bus_frame(SUBUCOM_BUS_MIXER, g_frame_mixer);
-            break;
-        }
+        if (is_press)
+            cfx_publish(s_cfx_active == type ? 0u : type);
 
-        unsigned type = (key == K_CRUSH) ? 0u : cfx_slot_type(slot);
-        cfx_publish(type);
-
-        g_frame_mixer[MIXER_OFF_BTN_ROW2] &= ~(MIXER_MASK_SCFX_SPACE | MIXER_MASK_SCFX_DUBECHO |
-                                               MIXER_MASK_SCFX_CRUSH | MIXER_MASK_SCFX_SWEEP |
-                                               MIXER_MASK_SCFX_NOISE | MIXER_MASK_SCFX_FILTER);
-        g_frame_mixer[MIXER_OFF_BTN_ROW2] |= mask;
+        if (is_press) g_frame_mixer[MIXER_OFF_BTN_ROW2] |= mask;
+        else          g_frame_mixer[MIXER_OFF_BTN_ROW2] &= ~mask;
+        g_frame_mixer[MIXER_OFF_LATCH] = is_press ? MIXER_LATCH_PRESSED : MIXER_LATCH_IDLE;
         send_bus_frame(SUBUCOM_BUS_MIXER, g_frame_mixer);
         break;
     }

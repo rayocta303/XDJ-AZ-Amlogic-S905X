@@ -43,22 +43,21 @@ typedef struct {
     float    eq_low[4];
     uint8_t  eq_mode[4];            /* 0=EQ, 1=Isolator */
 
-    /* Sound Color FX per channel (RRMODS 13-effect bank layout; type = bank*4+slot,
-     * 0..15, plus 16 = Noise+. See cfx_bank.h. 0 = Off.)
-     * cfx_bank (0..3) selects the active bank for the FLX6 Sound Color
-     * buttons; the physical buttons drive slots 1..3 of that bank. */
+    /* Sound Color FX per channel (flat 7-type Pioneer list, see cfx_bank.h:
+     * CFX_OFF..CFX_GCOMP = 0..7, 0 = Off).
+     * cfx_bank is retired (kept for layout stability; always 0). */
     uint8_t  cfx_bank;
     uint8_t  cfx_type[4];
     float    cfx_color[4];          /* 0.0..1.0 (0.5=center off) */
     float    cfx_param[4];          /* 0.0..1.0 parameter */
 
-    /* DJM A9 Beat-FX type selected on the master bus (see bfx_fx.h):
-     * 0 Off, 1 Echo, 2 Delay, 3 Reverb, 4 Flanger, 5 Transient, 6 Pitch,
-     * 7 Spiral, 8 Roll, 9 Backspin, 10 Rev Roll. Driven by the FLX6 FX
-     * selector; the engine applies it on the master bus. Default 0 (Off). */
+    /* DJM A9 Beat-FX type selected on the master bus (see bfx_fx.h,
+     * 18-id native registry BFX_OFF..BFX_MOBIUS). Driven by the FLX6 FX
+     * selector; the FxCore-backed engine applies it on the master bus.
+     * Default 0 (Off). */
     uint8_t  bfx_type;
-    /* Extra Beat FX: 0 = off, 1 = Backspin, 2 = Rev Roll (applied to the
-     * master bus; see bfx_extra.h). Default 0. */
+    /* Extra Beat FX: 0 = off, 1 = Backspin, 2 = Rev Roll (retired in the
+     * FxCore engine; kept for layout stability, always 0). */
     uint8_t  beat_extra_mode;
     /* Beat FX power (ON/OFF button) mirrored by the FLX6 bridge; gates the
      * extra Beat FX effects so they only fire while Beat FX is on. 0/1. */
@@ -94,6 +93,13 @@ typedef struct {
     uint8_t  bfx_pending_on;        /* FX engage queued, waiting for beat grid */
     uint8_t  bfx_beat_idx;          /* 0..11 into the 12-preset beat ladder */
     uint8_t  bfx_active_rack;       /* 0/1 = FLX6 FX Unit 1/2 (last touched) */
+
+    /* Crossfader curve selector (PARITY_PLAN A3). Appended last so every
+     * existing field keeps its offset (pack(1) total grows 862 -> 866).
+     * 0 = SHARP, 1 = MID (equal-power, the default), 2 = MID_HALF. Written
+     * by the control thread (ctrl_router_set_xfader_curve); read by the DSP.
+     * Seed default = 1. */
+    int      xfader_curve;
 } xdj_az_shared_t;
 #pragma pack(pop)
 

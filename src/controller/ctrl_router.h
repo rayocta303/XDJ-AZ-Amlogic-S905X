@@ -34,8 +34,8 @@ void ctrl_router_set_cue_master_mix(float v);                /* 0 CUE .. 1 MASTE
 /* band: 0 = High, 1 = Mid, 2 = Low; v in 0..1 (0.5 = 0 dB). */
 void ctrl_router_set_eq(int ch, int band, float v);
 
-/* ---- Sound Color FX (RRMODS 13-effect bank, see cfx_bank.h) ---- */
-void ctrl_router_publish_cfx(unsigned type, unsigned bank);  /* type = bank*4+slot */
+/* ---- Sound Color FX (flat 7-type Pioneer list, see cfx_bank.h) ---- */
+void ctrl_router_publish_cfx(unsigned type);  /* CFX_OFF..CFX_GCOMP */
 void ctrl_router_set_cfx_color(int ch, float color);
 
 /* ---- DJM A9 Beat FX (see bfx_fx.h) ---- */
@@ -57,5 +57,7 @@ void ctrl_router_set_bfx_bpm(uint16_t bpm_x10);
 void ctrl_router_set_bfx_quantize(int on);                    /* 0/1 */
 /* FX engage queued, waiting for the beat grid (cleared by the audio thread). */
 void ctrl_router_set_bfx_pending(int on);                     /* 0/1 */
+/* Crossfader curve: 0=SHARP, 1=MID (default, equal-power), 2=MID_HALF. */
+void ctrl_router_set_xfader_curve(int curve);
 
 #endif /* CTRL_ROUTER_H */

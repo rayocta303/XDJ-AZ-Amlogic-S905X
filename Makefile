@@ -13,7 +13,7 @@ TEST_DIR      := tests
 
 # Colocated header dirs (bare-name includes resolve across module boundaries;
 # DSP is grouped into src/dsp/{bfx,cfx} with shared/core files at the root)
-INC_FLAGS     := -I$(SRC_DIR)/shims -I$(SRC_DIR)/dsp -I$(SRC_DIR)/dsp/bfx -I$(SRC_DIR)/dsp/cfx -I$(SRC_DIR)/controller -I$(SRC_DIR)/patch
+INC_FLAGS     := -I$(SRC_DIR)/shims -I$(SRC_DIR)/dsp -I$(SRC_DIR)/dsp/bfx -I$(SRC_DIR)/dsp/cfx -I$(SRC_DIR)/dsp/eq -I$(SRC_DIR)/dsp/fx -I$(SRC_DIR)/controller -I$(SRC_DIR)/patch
 
 # Shims required for hardware emulation
 HW_SHIMS      := $(OUT_DIR)/libsubucom_emu.so \
@@ -38,7 +38,8 @@ BINARIES      := $(OUT_DIR)/flx6_controls \
 # Test binaries
 TEST_BINARIES := $(OUT_DIR)/test_crc16 \
                  $(OUT_DIR)/test_subucom \
-                 $(OUT_DIR)/test_flx6_mapping
+                 $(OUT_DIR)/test_flx6_mapping \
+                 $(OUT_DIR)/test_dsp_fx
 
 ALL_TARGETS   := $(HW_SHIMS) $(OPT_SHIMS) $(BINARIES)
 
@@ -70,13 +71,13 @@ TOUCH_SRCS    := $(SRC_DIR)/shims/touch_shim.c \
 $(OUT_DIR)/libtouch_shim.so: $(TOUCH_SRCS)
 	$(CC) $(CFLAGS) $(INC_FLAGS) $^ -o $@ $(LDFLAGS) -lm -lX11
 
-# DSP source layout: cfx/ (Color FX bank), bfx/ (Beat FX registry),
-# and the shared pipeline core (eq/mix/graph/headphones).
+# DSP source layout: cfx/ (Color FX bank on FxCore), bfx/ (Beat FX on FxCore),
+# eq/ (RBJ biquad + LR4 isolator manager), fx/ (universal Soundpipe FX core),
+# and the shared pipeline core (mix/graph/control/headphones).
 DSP_SRCS      := $(SRC_DIR)/dsp/cfx/cfx_bank.c \
                  $(SRC_DIR)/dsp/bfx/bfx_fx.c \
-                 $(SRC_DIR)/dsp/lab_common.c \
-                 $(SRC_DIR)/dsp/eq_channel.c \
-                 $(SRC_DIR)/dsp/eq_channel_tables.c \
+                 $(SRC_DIR)/dsp/eq/eq_manager.c \
+                 $(SRC_DIR)/dsp/fx/fx_core.c \
                  $(SRC_DIR)/dsp/mix_deck.c \
                  $(SRC_DIR)/dsp/dsp_graph.c \
                  $(SRC_DIR)/dsp/dsp_control.c \
@@ -150,11 +151,26 @@ TEST_FLX6_SRCS := $(TEST_DIR)/test_flx6_mapping.c \
 $(OUT_DIR)/test_flx6_mapping: $(TEST_FLX6_SRCS) $(SRC_DIR)/controller/ctrl_map.h $(SRC_DIR)/controller/flx6_bridge.h $(SRC_DIR)/controller/ctrl_router.h $(SRC_DIR)/controller/padmode_zone.h $(SRC_DIR)/controller/rbp_vu.h $(SRC_DIR)/controller/rbp_led.h $(SRC_DIR)/shims/xdj_az_abi64.h
 	$(CC) -O2 -Wall -pthread $(INC_FLAGS) $(TEST_FLX6_SRCS) -o $@ -lrt -lm
 
+# Deterministic DSP unit tests: link the real DSP modules (eq_manager,
+# fx_core, cfx_bank, bfx_fx, mix_deck, dsp_graph) and verify exact-bypass
+# rules, every effect altering signal, and NaN/Inf safety.
+DSP_TEST_SRCS := $(TEST_DIR)/test_dsp_fx.c \
+                 $(SRC_DIR)/dsp/cfx/cfx_bank.c \
+                 $(SRC_DIR)/dsp/bfx/bfx_fx.c \
+                 $(SRC_DIR)/dsp/eq/eq_manager.c \
+                 $(SRC_DIR)/dsp/fx/fx_core.c \
+                 $(SRC_DIR)/dsp/mix_deck.c \
+                 $(SRC_DIR)/dsp/dsp_graph.c
+
+$(OUT_DIR)/test_dsp_fx: $(DSP_TEST_SRCS) $(SRC_DIR)/dsp/cfx/cfx_bank.h $(SRC_DIR)/dsp/bfx/bfx_fx.h $(SRC_DIR)/dsp/eq/eq_manager.h $(SRC_DIR)/dsp/fx/fx_core.h $(SRC_DIR)/dsp/mix_deck.h $(SRC_DIR)/dsp/dsp_graph.h $(SRC_DIR)/dsp/lab_common.h
+	$(CC) -O2 -Wall $(INC_FLAGS) $(DSP_TEST_SRCS) -o $@ -lm
+
 check: tests
 	@echo "=== Running Automated Test Suite ==="
 	@$(OUT_DIR)/test_crc16
 	@$(OUT_DIR)/test_subucom
 	@$(OUT_DIR)/test_flx6_mapping
+	@$(OUT_DIR)/test_dsp_fx
 	@echo "=== All Tests Passed! ==="
 
 clean:

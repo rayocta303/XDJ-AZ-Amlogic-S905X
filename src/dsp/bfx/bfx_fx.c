@@ -1,12 +1,13 @@
 /* bfx_fx.c -- XDJ-AZ Beat-FX engine backed by universal FxCore.
  *
- * 18-id native registry, each id resolving to a FxCore effect.
+ * 21-id registry, each id resolving to a FxCore effect.
  * The FxCore delay pool is caller-supplied and bound once at init;
  * a type switch is a zero-heap, zero-lock state reset, safe on the
  * audio thread. Audio thread: no locks, no allocation, no logging.
  */
 #include "bfx_fx.h"
 #include <string.h>
+#include <math.h>
 
 FxType bfx_to_fxtype(unsigned type) {
   switch (type) {
@@ -18,6 +19,8 @@ FxType bfx_to_fxtype(unsigned type) {
   case BFX_BACKSPIN:
   case BFX_REVROLL:
   case BFX_TRIP_ROLL:
+  case BFX_QUANTIZED_ROLL:
+  case BFX_QUANTIZED_SLIP:
     return FX_DELAY;
   case BFX_REVERB:
     return FX_REVERB;
@@ -25,6 +28,7 @@ FxType bfx_to_fxtype(unsigned type) {
   case BFX_PITCH:
   case BFX_SPIRAL:
   case BFX_HELIX:
+  case BFX_BACKSPIN_MOD:
     return FX_FLANGER;
   case BFX_PHASER:
   case BFX_MOBIUS:
@@ -36,7 +40,7 @@ FxType bfx_to_fxtype(unsigned type) {
     return FX_GCOMP;
   case BFX_OFF:
   default:
-    return FX_ECHO;
+    return FX_OFF;
   }
 }
 
@@ -51,10 +55,11 @@ int bfx_fx_init(LabBfxFx *b, float fs, float *pool, int cap) {
   memset(b, 0, sizeof *b);
   b->fs = fs;
   b->type = BFX_OFF;
-  b->ftype = FX_ECHO;
+  b->ftype = FX_OFF;
   b->last_bpm = 120.0f;
   b->power_prev = 1;  /* B3: start with power on for edge detection */
-  return fx_core_init(&b->fx, FX_ECHO, fs, pool, cap);
+  b->quantize.last_beat_ms = 500; /* default 120 BPM quarter */
+  return fx_core_init(&b->fx, FX_OFF, fs, pool, cap);
 }
 
 int bfx_fx_set(LabBfxFx *b, unsigned type) {
@@ -64,25 +69,40 @@ int bfx_fx_set(LabBfxFx *b, unsigned type) {
   b->ftype = bfx_to_fxtype(type);
   /* zero-heap retype: state reset + pool clear only (see fx_core.h)
    * fx_core_retype now sets envelope to fade-in (engage). */
-  fx_core_retype(&b->fx, b->ftype);
+  fx_core_retype(&b->fx, (unsigned)b->ftype);
+
+  /* Reset LFO for the new type */
+  b->lfo.lfo_current = 0.0f;
+  b->lfo.lfo_count = 0;
   return 1;
 }
 
-/* B3: called when BFX power goes OFF -> start fade-out envelope. */
 void bfx_fx_off(LabBfxFx *b) {
   if (!b) return;
   /* Long fade-out: BEAT_EFFECT_SMOOTHING_TIME_LONG ≈ 1499 ms */
   fx_core_set_envelope(&b->fx, 0.0f, 1.499f);
 }
 
+void bfx_fx_lfo_set(LabBfxFx *b, unsigned type, float freq_hz, float depth) {
+  if (!b || type >= BFX_FX_COUNT) return;
+  /* frequency to step conversion: step = (freq * 2 * PI) / fs */
+  b->lfo.lfo_step = (freq_hz * 6.283185307f) / b->fs;
+  b->lfo.lfo_target = depth;
+}
+
+void bfx_fx_quantize_set(LabBfxFx *b, unsigned mode, uint32_t beat_ms) {
+  if (!b) return;
+  b->quantize.quantize_mode = mode;
+  b->quantize.last_beat_ms = beat_ms;
+}
+
 void bfx_fx_process(LabBfxFx *b, const Stereo *in, Stereo *out, int n,
-                    int on, float depth, uint32_t beat_ms, float bpm) {
+                    int on, float depth, uint32_t beat_ms, float bpm,
+                    float lfo_depth) {
   if (!b || !in || !out || n <= 0)
     return;
 
-  /* B3: handle power-off with fade-out envelope.
-   * If power goes off, start fade-out if not already fading.
-   * If envelope reached 0, exact-bypass. */
+  /* Handle power-off with fade-out envelope. */
   if (!on && b->power_prev) {
     bfx_fx_off(b);
   }
@@ -101,11 +121,26 @@ void bfx_fx_process(LabBfxFx *b, const Stereo *in, Stereo *out, int n,
       memcpy(out, in, (size_t)n * 2 * sizeof(float));
     return;
   }
-  if (depth > 1.0f)
-    depth = 1.0f;
+
+  if (depth > 1.0f) depth = 1.0f;
+  if (lfo_depth > 1.0f) lfo_depth = 1.0f;
+
+  /* Modulate LFO if step is set */
+  float modulation = 0.0f;
+  if (b->lfo.lfo_step > 0.0f) {
+    /* Triangle LFO emulation like RX3 */
+    b->lfo.lfo_current += b->lfo.lfo_step * (float)n;
+    if (b->lfo.lfo_current > 6.283185307f) b->lfo.lfo_current -= 6.283185307f;
+    modulation = sinf(b->lfo.lfo_current) * lfo_depth;
+  }
+
+  /* Apply modulation to parameter (0.5 is neutral) */
+  float parameter = 0.5f + modulation * 0.5f;
+  if (parameter < 0.0f) parameter = 0.0f;
+  if (parameter > 1.0f) parameter = 1.0f;
 
   /* wet/dry -> FxCore color: depth 0 -> 0.5 (dry), 1 -> 1.0 (fully wet). */
-  fx_core_set_params(&b->fx, 0.5f + 0.5f * depth, 0.5f,
+  fx_core_set_params(&b->fx, 0.5f + 0.5f * depth, parameter,
                      (bpm > 20.0f && bpm < 300.0f) ? bpm : 120.0f);
   b->last_bpm = bpm;
   (void)beat_ms;
